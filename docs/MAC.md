@@ -63,7 +63,11 @@ to `/Library/Application Support/Adobe/CEP/extensions/ProMatch` and the effect t
 `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin`, empties
 both first (a symlink is removed, not followed), won't install while Premiere or Media Encoder
 is running, and marks the bundle non-relocatable so the Installer can't redirect it to a dev
-copy. No Apple Developer ID, like Syncitol and Unphased: users allow the `.pkg` once
+copy. Each is its own component package rooted at the item itself (`com.promatch.pkg`, the
+effect, with the scripts; `com.promatch.pkg.panel`), so neither payload holds a folder above
+it. Up to 0.3.0 one payload rooted at `/` carried every parent (`/Library/Application Support`,
+`Adobe`, `CEP/extensions`, `MediaCore`, ...) as root:wheel 0755, and pkgbuild marks packages
+`overwrite-permissions`, so the Installer could reset those shared folders' permissions. No Apple Developer ID, like Syncitol and Unphased: users allow the `.pkg` once
 ([INSTALL.md](INSTALL.md#macos)). Files the Installer puts in place aren't quarantined, so
 Premiere then loads the ad-hoc-signed effect without asking.
 
