@@ -19,8 +19,8 @@
  * Before 4, the uninstaller, release/Uninstall-ProMatch.pkg: a payload-free
  *    package whose script removes the panel, the effect, its own installed
  *    copy and the installer's receipt (macOS has no uninstall for a .pkg).
- *    The installer puts a copy in Applications/ProMatch; the release has it
- *    too, for Macs with an older ProMatch. It's the same for every version,
+ *    The installer's postinstall puts a copy in /Applications/ProMatch; the
+ *    release has it too, for Macs with an older ProMatch. Same for any version,
  *    so its name has none and the docs link
  *    releases/latest/download/Uninstall-ProMatch.pkg.
  */
@@ -242,12 +242,13 @@ const unOut = join(RELEASE, UNINSTALLER_NAME)
 rmSync(unOut, { force: true })
 run('/usr/bin/productbuild', ['--distribution', unDistribution, '--resources', unResources, '--package-path', UNINSTALL_STAGE, unOut])
 console.log(unOut.slice(ROOT.length + 1))
-// The copy on the Mac: Applications ▸ ProMatch ▸ Uninstall ProMatch. Put there
-// by the Installer, so not quarantined: it opens without the "can't check for
-// malicious software" step. 0775 like /Applications itself.
-mkdirSync(join(PAYLOAD, APPS_DIR), { recursive: true })
-chmodSync(join(PAYLOAD, 'Applications'), 0o775)
-cpSync(unOut, join(PAYLOAD, APPS_DIR, LOCAL_UNINSTALLER))
+// The copy on the Mac (Applications ▸ ProMatch ▸ Uninstall ProMatch) goes in
+// the installer's scripts, and postinstall puts it in place. Not in the
+// payload: that would carry an /Applications entry (root:wheel) that the
+// Installer may apply to the real one (root:admin), so admins couldn't drop
+// apps in. Copied by a root script, it isn't quarantined: it opens without
+// the "can't check for malicious software" step.
+cpSync(unOut, join(SCRIPTS, LOCAL_UNINSTALLER))
 
 // -------------------------------------------------------- install scripts
 // preinstall: empty the panel folder (CEP refuses a signed panel with files
@@ -262,18 +263,24 @@ rm -rf "/${MEDIACORE_DIR}/ProMatch.plugin"
 exit 0
 `,
 )
-// postinstall: unsigned builds only, PlayerDebugMode for the signed-in user.
-writeFileSync(
-  join(SCRIPTS, 'postinstall'),
-  signed
-    ? '#!/bin/sh\nexit 0\n'
-    : `#!/bin/sh
-# UNSIGNED development build: let Premiere load the unsigned panel.
+// postinstall: the uninstaller into Applications (mkdir -p leaves the
+// Applications folder itself as it is; scripts run from their own folder),
+// and for unsigned builds only, PlayerDebugMode for the signed-in user.
+const debugMode = `# UNSIGNED development build: let Premiere load the unsigned panel.
 user=$(stat -f%Su /dev/console)
 if [ -n "$user" ] && [ "$user" != "root" ]; then
   for v in 9 10 11 12 13 14; do sudo -u "$user" defaults write "com.adobe.CSXS.$v" PlayerDebugMode 1; done
 fi
-exit 0
+`
+writeFileSync(
+  join(SCRIPTS, 'postinstall'),
+  `#!/bin/sh
+# ProMatch ${version}: Applications > ProMatch > Uninstall ProMatch.
+mkdir -p "/${APPS_DIR}"
+cp -f "$(dirname "$0")/${LOCAL_UNINSTALLER}" "/${APPS_DIR}/${LOCAL_UNINSTALLER}"
+chmod 755 "/${APPS_DIR}"
+chmod 644 "/${APPS_DIR}/${LOCAL_UNINSTALLER}"
+${signed ? '' : debugMode}exit 0
 `,
 )
 chmodSync(join(SCRIPTS, 'preinstall'), 0o755)
