@@ -10,10 +10,8 @@ the update check compares it with the version the panel was built with.
   For a Mac with 0.3.0 or earlier, the same `Uninstall-ProMatch.pkg` is on each release (it
   removes any version). [INSTALL.md](docs/INSTALL.md#uninstalling-1) also shows how to do it by
   hand in Finder.
-- The Mac installer no longer carries the shared folders above ProMatch's two items
-  (`/Library/Application Support/Adobe`, `CEP/extensions`, `MediaCore` and the rest), so it
-  can't change their permissions. Up to 0.3.0 it recorded them as root:wheel 0755 and allowed
-  the Installer to apply that to the existing folders.
+- The Mac installer installs only ProMatch's own two folders, not the shared Adobe folders
+  above them. (Older installers listed those too; macOS left them unchanged.)
 
 ## 0.3.0
 

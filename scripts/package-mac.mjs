@@ -249,9 +249,9 @@ run('/usr/bin/productbuild', ['--distribution', unDistribution, '--resources', u
 console.log(unOut.slice(ROOT.length + 1))
 // The copy on the Mac (Applications ▸ ProMatch ▸ Uninstall ProMatch) goes in
 // the installer's scripts, and postinstall puts it in place. Not in the
-// payload: that would carry an /Applications entry (root:wheel) that the
-// Installer may apply to the real one (root:admin), so admins couldn't drop
-// apps in. Copied by a root script, it isn't quarantined: it opens without
+// payload: that would carry an /Applications entry (root:wheel, the real one is
+// root:admin), and the payload holds nothing ProMatch doesn't own (see
+// "packages"). Copied by a root script, it isn't quarantined: it opens without
 // the "can't check for malicious software" step.
 cpSync(unOut, join(SCRIPTS, LOCAL_UNINSTALLER))
 
@@ -295,9 +295,10 @@ chmodSync(join(SCRIPTS, 'postinstall'), 0o755)
 // One component per item, rooted at the item itself: the payload's top entry
 // is ProMatch.plugin (or the panel folder), never a folder above it. A payload
 // rooted at / carried every parent folder (/Library/Application Support/Adobe,
-// CEP/extensions, MediaCore, ...) as root:wheel 0755, and pkgbuild marks
-// packages overwrite-permissions, so the Installer could reset shared folders
-// that Adobe and other plug-ins own. Missing parents are created as needed.
+// CEP/extensions, MediaCore, ...) as root:wheel 0755, with pkgbuild's
+// overwrite-permissions. The Installer left existing ones alone on macOS 14
+// (docs/MAC.md), but that isn't documented, and those folders belong to Adobe
+// and other plug-ins. Missing parents are created as needed.
 // The effect's component runs the scripts and comes first: preinstall clears
 // both old items before either is put in place.
 function componentPkg({ root, id, location, file, scripts }) {

@@ -66,8 +66,10 @@ is running, and marks the bundle non-relocatable so the Installer can't redirect
 copy. Each is its own component package rooted at the item itself (`com.promatch.pkg`, the
 effect, with the scripts; `com.promatch.pkg.panel`), so neither payload holds a folder above
 it. Up to 0.3.0 one payload rooted at `/` carried every parent (`/Library/Application Support`,
-`Adobe`, `CEP/extensions`, `MediaCore`, ...) as root:wheel 0755, and pkgbuild marks packages
-`overwrite-permissions`, so the Installer could reset those shared folders' permissions. No Apple Developer ID, like Syncitol and Unphased: users allow the `.pkg` once
+`Adobe`, `CEP/extensions`, `MediaCore`, ...) as root:wheel 0755, with pkgbuild's
+`overwrite-permissions`. Installing that on the M1 (macOS 14, 2026-11-27) left the existing
+folders as they were (`CEP`, `CEP/extensions`, `7.0` and `MediaCore` stayed 0775), but that
+isn't documented, so the payload no longer holds folders ProMatch doesn't own. No Apple Developer ID, like Syncitol and Unphased: users allow the `.pkg` once
 ([INSTALL.md](INSTALL.md#macos)). Files the Installer puts in place aren't quarantined, so
 Premiere then loads the ad-hoc-signed effect without asking.
 
@@ -77,8 +79,7 @@ script that removes the panel, the effect and its own installed copy (then
 same "Premiere and Media Encoder closed" check. macOS has no uninstall for a `.pkg` of its own.
 The installer's `postinstall` copies it to `/Applications/ProMatch/Uninstall ProMatch.pkg`
 (unquarantined, so it opens without the Gatekeeper step), and its last page points there. It's
-in the scripts, not the payload: a payload entry for `/Applications` (root:wheel) could be
-applied to the real folder (root:admin). The release has it too,
+in the scripts, not the payload, which holds nothing ProMatch doesn't own (below). The release has it too,
 for Macs with 0.3.0 or earlier: it's the same for every version, so its name has none and
 [INSTALL.md](INSTALL.md#uninstalling-1) links `releases/latest/download/Uninstall-ProMatch.pkg`.
 
