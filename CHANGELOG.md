@@ -3,6 +3,14 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
+## Unreleased
+
+- **Uninstaller for macOS.** The installer now adds **Applications ▸ ProMatch ▸ Uninstall
+  ProMatch**, which removes the panel, the effect and itself, and keeps your sessions and LUTs.
+  For a Mac with 0.3.0 or earlier, the same `Uninstall-ProMatch.pkg` is on each release (it
+  removes any version). [INSTALL.md](docs/INSTALL.md#uninstalling-1) also shows how to do it by
+  hand in Finder.
+
 ## 0.3.0
 
 - **Colour-managed sequences with reframed clips.** Calibration (ACEScct and other

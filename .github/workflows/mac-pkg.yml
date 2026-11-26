@@ -1,7 +1,7 @@
 # The macOS installer, built on a GitHub-hosted Mac: no Mac of our own needed.
 #
 # - Publishing a release (gh release create v0.2.0 ...) builds that tag and
-#   attaches ProMatch-<version>-mac.pkg to the release.
+#   attaches ProMatch-<version>-mac.pkg and Uninstall-ProMatch.pkg to the release.
 # - Run it by hand (Actions > Mac installer > Run workflow) to build any branch
 #   or tag; the .pkg is kept as a workflow artifact, and attached to the release
 #   only when "upload" is ticked.
@@ -137,11 +137,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ProMatch-${{ env.VERSION }}-mac
-          path: release/ProMatch-${{ env.VERSION }}-mac.pkg
+          path: |
+            release/ProMatch-${{ env.VERSION }}-mac.pkg
+            release/Uninstall-ProMatch.pkg
           if-no-files-found: error
 
       - name: Attach to the release
         if: env.UPLOAD == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$REF" "release/ProMatch-$VERSION-mac.pkg" --clobber
+        # The uninstaller keeps one name for every version, so the docs can link
+        # releases/latest/download/Uninstall-ProMatch.pkg.
+        run: gh release upload "$REF" "release/ProMatch-$VERSION-mac.pkg" release/Uninstall-ProMatch.pkg --clobber

@@ -16,6 +16,13 @@
  *    Unphased: the package is not notarized, so macOS asks once before opening
  *    it (docs/INSTALL.md). Files the Installer puts in place carry no
  *    quarantine flag, so Premiere then loads the effect without a prompt.
+ * Before 4, the uninstaller, release/Uninstall-ProMatch.pkg: a payload-free
+ *    package whose script removes the panel, the effect, its own installed
+ *    copy and the installer's receipt (macOS has no uninstall for a .pkg).
+ *    The installer puts a copy in Applications/ProMatch; the release has it
+ *    too, for Macs with an older ProMatch. It's the same for every version,
+ *    so its name has none and the docs link
+ *    releases/latest/download/Uninstall-ProMatch.pkg.
  */
 import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -30,6 +37,10 @@ const RESOURCES = join(STAGE, 'resources')
 const CEP_DIR = 'Library/Application Support/Adobe/CEP/extensions/ProMatch'
 const MEDIACORE_DIR = 'Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore'
 const PANEL = join(PAYLOAD, CEP_DIR)
+const UNINSTALL_STAGE = join(STAGE, 'uninstall')
+const UNINSTALLER_NAME = 'Uninstall-ProMatch.pkg'
+const APPS_DIR = 'Applications/ProMatch'
+const LOCAL_UNINSTALLER = 'Uninstall ProMatch.pkg'
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version
 
 const PANEL_FILES = ['CSXS', 'css', 'jsx', 'vendor', 'index.html', 'helper.html', 'dist/panel.js']
@@ -122,6 +133,122 @@ if (signCmd && existsSync(cert)) {
 if (!signed && process.env.PROMATCH_REQUIRE_SIGNED) fail('PROMATCH_REQUIRE_SIGNED is set, but the panel could not be signed (see above).')
 if (!signed) console.warn('package-mac: the UNSIGNED package turns on PlayerDebugMode. Do not ship it.')
 
+const page = (body) => `<!doctype html><html><body style="font-family:-apple-system,sans-serif;font-size:13px">
+${body}
+</body></html>
+`
+// Installer and uninstaller: same checks (macOS 11+, Premiere and Media Encoder closed).
+// `opener` names it in the "close Premiere, then open ... again" message.
+function distributionXml({ title, opener, license, pkgId, pkgFile }) {
+  return `<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>${xml(title)}</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+${license ? '    <license file="LICENSE.txt" mime-type="text/plain"/>\n' : ''}    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <volume-check>
+        <allowed-os-versions><os-version min="11.0"/></allowed-os-versions>
+    </volume-check>
+    <installation-check script="pmAdobeClosed()"/>
+    <script><![CDATA[
+    // Like the Windows installer: Premiere and Media Encoder hold the effect
+    // open and only load new panels and effects at start-up. Any version
+    // (com.adobe.PremierePro.26, com.adobe.ame.application.26, ...).
+    function pmAdobeClosed() {
+        var apps = [];
+        try { apps = system.applications.all(); } catch (e) { return true; }
+        for (var i = 0; i < apps.length; i++) {
+            var id = String(apps[i].bundleIdentifier || '');
+            if (id.indexOf('com.adobe.PremierePro') == 0 || id.indexOf('com.adobe.ame') == 0) {
+                my.result.title = 'Close Premiere Pro and Media Encoder';
+                my.result.message = 'Quit Premiere Pro and Adobe Media Encoder, then open ${xml(opener)} again.';
+                my.result.type = 'Fatal';
+                return false;
+            }
+        }
+        return true;
+    }
+    ]]></script>
+    <choices-outline><line choice="default"><line choice="${pkgId}"/></line></choices-outline>
+    <choice id="default"/>
+    <choice id="${pkgId}" visible="false"><pkg-ref id="${pkgId}"/></choice>
+    <pkg-ref id="${pkgId}" version="${xml(version)}" onConclusion="none">${pkgFile}</pkg-ref>
+</installer-gui-script>
+`
+}
+
+// ----------------------------------------------------------- uninstaller
+// No payload, just a script, so the Installer has nothing to put in place and
+// writes no files. rm on the paths themselves, as in preinstall, so a dev
+// symlink is removed, not followed. Sessions and LUTs are kept, as on Windows.
+// Built first: the installer puts a copy in /Applications/ProMatch, and the
+// uninstaller removes that copy too (only it, then the folder if empty).
+const unScripts = join(UNINSTALL_STAGE, 'scripts')
+const unResources = join(UNINSTALL_STAGE, 'resources')
+mkdirSync(unScripts, { recursive: true })
+mkdirSync(unResources, { recursive: true })
+writeFileSync(
+  join(unScripts, 'postinstall'),
+  `#!/bin/sh
+# Uninstall ProMatch (any version): the panel, the effect, this uninstaller's installed
+# copy and the installer's receipt.
+# Kept: sessions in ~/Library/Application Support/ProMatch and LUTs beside projects.
+rm -rf "/${CEP_DIR}"
+rm -rf "/${MEDIACORE_DIR}/ProMatch.plugin"
+rm -f "/${APPS_DIR}/${LOCAL_UNINSTALLER}"
+rmdir "/${APPS_DIR}" 2>/dev/null
+/usr/sbin/pkgutil --forget com.promatch.pkg >/dev/null 2>&1
+exit 0
+`,
+)
+chmodSync(join(unScripts, 'postinstall'), 0o755)
+const unComponent = join(UNINSTALL_STAGE, 'Uninstall-component.pkg')
+run('/usr/bin/pkgbuild', [
+  '--nopayload',
+  '--scripts', unScripts,
+  '--identifier', 'com.promatch.uninstall',
+  '--version', version,
+  unComponent,
+])
+writeFileSync(
+  join(unResources, 'welcome.html'),
+  page(`<p><b>Uninstall ProMatch</b></p>
+<p>This removes ProMatch from this Mac, whichever version is installed:</p>
+<ul><li>the ProMatch panel: /${xml(CEP_DIR)}</li>
+<li>the ProMatch effect: /${xml(MEDIACORE_DIR)}/ProMatch.plugin</li>
+<li>this uninstaller's copy in Applications ▸ ProMatch, if there is one</li></ul>
+<p>Nothing else is touched. Your ProMatch sessions and the LUTs saved beside your projects are kept.
+Projects that use the ProMatch effect still open, with the effect shown as missing until it is installed again.</p>
+<p>Close Premiere Pro and Media Encoder first. macOS calls the last step <b>Install</b>: click it and enter your Mac's password to remove ProMatch.</p>`),
+)
+writeFileSync(
+  join(unResources, 'conclusion.html'),
+  page(`<p><b>ProMatch is removed.</b> Start Premiere Pro as usual.</p>
+<p>The ProMatch effect and panel are gone from Premiere. To use ProMatch again, run its installer.</p>`),
+)
+const unDistribution = join(UNINSTALL_STAGE, 'distribution.xml')
+writeFileSync(
+  unDistribution,
+  distributionXml({
+    title: 'Uninstall ProMatch',
+    opener: 'Uninstall ProMatch',
+    license: false,
+    pkgId: 'com.promatch.uninstall',
+    pkgFile: 'Uninstall-component.pkg',
+  }),
+)
+const unOut = join(RELEASE, UNINSTALLER_NAME)
+rmSync(unOut, { force: true })
+run('/usr/bin/productbuild', ['--distribution', unDistribution, '--resources', unResources, '--package-path', UNINSTALL_STAGE, unOut])
+console.log(unOut.slice(ROOT.length + 1))
+// The copy on the Mac: Applications ▸ ProMatch ▸ Uninstall ProMatch. Put there
+// by the Installer, so not quarantined: it opens without the "can't check for
+// malicious software" step. 0775 like /Applications itself.
+mkdirSync(join(PAYLOAD, APPS_DIR), { recursive: true })
+chmodSync(join(PAYLOAD, 'Applications'), 0o775)
+cpSync(unOut, join(PAYLOAD, APPS_DIR, LOCAL_UNINSTALLER))
+
 // -------------------------------------------------------- install scripts
 // preinstall: empty the panel folder (CEP refuses a signed panel with files
 // its signature doesn't list) and remove the old effect. rm on the paths
@@ -179,55 +306,29 @@ run('/usr/bin/pkgbuild', [
 cpSync('LICENSE', join(RESOURCES, 'LICENSE.txt'))
 writeFileSync(
   join(RESOURCES, 'welcome.html'),
-  `<!doctype html><html><body style="font-family:-apple-system,sans-serif;font-size:13px">
-<p><b>ProMatch ${xml(version)}</b>: matches one camera angle's colour to another in Premiere Pro.</p>
+  page(`<p><b>ProMatch ${xml(version)}</b>: matches one camera angle's colour to another in Premiere Pro.</p>
 <p>Close Premiere Pro and Media Encoder before installing. This installs:</p>
 <ul><li>the ProMatch panel (Window ▸ Extensions ▸ ProMatch)</li>
-<li>the ProMatch effect (Effects ▸ Video Effects ▸ ProMatch)</li></ul>
+<li>the ProMatch effect (Effects ▸ Video Effects ▸ ProMatch)</li>
+<li>its uninstaller (Applications ▸ ProMatch ▸ Uninstall ProMatch)</li></ul>
 <p>Needs Premiere Pro 2021 (15.0) or later and macOS 11 or later.</p>
-${signed ? '' : '<p><b>Development build:</b> the panel is unsigned and this turns on PlayerDebugMode.</p>'}
-</body></html>
-`,
+${signed ? '' : '<p><b>Development build:</b> the panel is unsigned and this turns on PlayerDebugMode.</p>'}`),
+)
+writeFileSync(
+  join(RESOURCES, 'conclusion.html'),
+  page(`<p><b>ProMatch ${xml(version)} is installed.</b> Start Premiere Pro and open Window ▸ Extensions ▸ ProMatch.</p>
+<p>To remove it later, open <b>Applications ▸ ProMatch ▸ Uninstall ProMatch</b>.</p>`),
 )
 const distribution = join(STAGE, 'distribution.xml')
 writeFileSync(
   distribution,
-  `<?xml version="1.0" encoding="utf-8"?>
-<installer-gui-script minSpecVersion="2">
-    <title>ProMatch ${xml(version)}</title>
-    <welcome file="welcome.html" mime-type="text/html"/>
-    <license file="LICENSE.txt" mime-type="text/plain"/>
-    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
-    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
-    <volume-check>
-        <allowed-os-versions><os-version min="11.0"/></allowed-os-versions>
-    </volume-check>
-    <installation-check script="pmAdobeClosed()"/>
-    <script><![CDATA[
-    // Like the Windows installer: Premiere and Media Encoder hold the effect
-    // open and only load new panels and effects at start-up. Any version
-    // (com.adobe.PremierePro.26, com.adobe.ame.application.26, ...).
-    function pmAdobeClosed() {
-        var apps = [];
-        try { apps = system.applications.all(); } catch (e) { return true; }
-        for (var i = 0; i < apps.length; i++) {
-            var id = String(apps[i].bundleIdentifier || '');
-            if (id.indexOf('com.adobe.PremierePro') == 0 || id.indexOf('com.adobe.ame') == 0) {
-                my.result.title = 'Close Premiere Pro and Media Encoder';
-                my.result.message = 'Quit Premiere Pro and Adobe Media Encoder, then open the ProMatch installer again.';
-                my.result.type = 'Fatal';
-                return false;
-            }
-        }
-        return true;
-    }
-    ]]></script>
-    <choices-outline><line choice="default"><line choice="com.promatch.pkg"/></line></choices-outline>
-    <choice id="default"/>
-    <choice id="com.promatch.pkg" visible="false"><pkg-ref id="com.promatch.pkg"/></choice>
-    <pkg-ref id="com.promatch.pkg" version="${xml(version)}" onConclusion="none">ProMatch-component.pkg</pkg-ref>
-</installer-gui-script>
-`,
+  distributionXml({
+    title: `ProMatch ${version}`,
+    opener: 'the ProMatch installer',
+    license: true,
+    pkgId: 'com.promatch.pkg',
+    pkgFile: 'ProMatch-component.pkg',
+  }),
 )
 const out = join(RELEASE, `ProMatch-${version}-mac${signed ? '' : '-UNSIGNED'}.pkg`)
 rmSync(out, { force: true })

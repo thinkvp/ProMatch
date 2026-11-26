@@ -83,12 +83,13 @@ The effect renders on Metal when Premiere's renderer is GPU-accelerated, and on 
    shared by all users.
 5. Start Premiere Pro and open **Window ▸ Extensions ▸ ProMatch**.
 
-The installer puts two things on the Mac:
+The installer puts these on the Mac:
 
 | What | Where |
 | --- | --- |
 | The panel | `/Library/Application Support/Adobe/CEP/extensions/ProMatch` |
 | The ProMatch effect | `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin` |
+| Its uninstaller | **Applications ▸ ProMatch ▸ Uninstall ProMatch** |
 
 Your sessions (`~/Library/Application Support/ProMatch`) and the LUTs saved beside your projects
 are not touched by installing, updating, or uninstalling.
@@ -99,10 +100,37 @@ As on Windows: press **Download** on the panel's banner and run the new `.pkg` o
 
 ### Uninstalling
 
-There's no uninstaller app on macOS. In Terminal:
+1. Close Premiere Pro and Media Encoder.
+2. Open **Applications ▸ ProMatch ▸ Uninstall ProMatch**.
+3. Click through to **Install**: that's macOS's name for the last step even here. Enter your Mac's
+   password, and ProMatch is removed, uninstaller included.
+
+ProMatch 0.3.0 and earlier didn't install the uninstaller. On those, download
+[`Uninstall-ProMatch.pkg`](https://github.com/thinkvp/ProMatch/releases/latest/download/Uninstall-ProMatch.pkg)
+(it removes any version) and open it; the first time, macOS asks to allow it, just as with the
+installer (step 3 of installing above).
+
+It removes only ProMatch's panel, effect and uninstaller. Your sessions
+(`~/Library/Application Support/ProMatch`) and the LUTs saved beside your projects are kept;
+delete that folder too if you want them gone. Projects that use the ProMatch effect still open
+afterwards, but those clips show as "missing effect" until it is installed again.
+
+**By hand, in Finder.** Close Premiere, choose **Go ▸ Go to Folder…** (⌘⇧G), and open each of
+these in turn. They are in the Library at the top of the disk (`/Library`), not the one in your
+home folder (`~/Library`):
+
+- `/Library/Application Support/Adobe/CEP/extensions`: drag **ProMatch** to the Trash.
+- `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore`: drag **ProMatch.plugin**
+  to the Trash.
+- `/Applications`: drag the **ProMatch** folder (the uninstaller) to the Trash, if it's there.
+
+Finder asks for your password, because these folders are shared by all users. Leave everything
+else in them alone: the other items belong to Adobe and your other plug-ins.
+
+**Or in Terminal**, the same as the uninstaller:
 
 ```bash
-sudo rm -rf "/Library/Application Support/Adobe/CEP/extensions/ProMatch" "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" && sudo pkgutil --forget com.promatch.pkg
+sudo rm -rf "/Library/Application Support/Adobe/CEP/extensions/ProMatch" "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" "/Applications/ProMatch" && sudo pkgutil --forget com.promatch.pkg
 ```
 
 ### If the panel doesn't appear

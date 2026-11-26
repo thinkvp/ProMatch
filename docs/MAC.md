@@ -67,6 +67,15 @@ copy. No Apple Developer ID, like Syncitol and Unphased: users allow the `.pkg` 
 ([INSTALL.md](INSTALL.md#macos)). Files the Installer puts in place aren't quarantined, so
 Premiere then loads the ad-hoc-signed effect without asking.
 
+The same run writes `release/Uninstall-ProMatch.pkg` first: no payload, just a `postinstall`
+script that removes the panel, the effect and its own installed copy (then
+`/Applications/ProMatch` if that's empty) and forgets the `com.promatch.pkg` receipt, behind the
+same "Premiere and Media Encoder closed" check. macOS has no uninstall for a `.pkg` of its own.
+The installer puts a copy at `/Applications/ProMatch/Uninstall ProMatch.pkg`, unquarantined, so
+it opens without the Gatekeeper step, and its last page points there. The release has it too,
+for Macs with 0.3.0 or earlier: it's the same for every version, so its name has none and
+[INSTALL.md](INSTALL.md#uninstalling-1) links `releases/latest/download/Uninstall-ProMatch.pkg`.
+
 ## What's different from Windows
 
 | | |

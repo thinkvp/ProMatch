@@ -40,7 +40,7 @@ signing in, so **the repo has to stay public**: GitHub answers 404 for a private
 
 [`.github/workflows/mac-pkg.yml`](../.github/workflows/mac-pkg.yml) builds the `.pkg` on a
 GitHub-hosted Mac, so a release needs no Mac of our own. Publishing a release builds its tag and
-attaches `ProMatch-<version>-mac.pkg`. It can also be run by hand (Actions ▸ Mac installer ▸ Run
+attaches `ProMatch-<version>-mac.pkg` and `Uninstall-ProMatch.pkg`. It can also be run by hand (Actions ▸ Mac installer ▸ Run
 workflow) on any branch; the `.pkg` is then a workflow artifact. It runs the typecheck and tests,
 builds the universal effect (and stops if the Metal path is missing), downloads ZXPSignCmd 4.1.3
 and checks its SHA-256, signs the panel with our certificate, and fails rather than build an
@@ -147,14 +147,15 @@ Set it up once, all from the Windows PC:
    ```
 
    Publishing starts the **Mac installer** workflow, which attaches
-   `ProMatch-0.2.0-mac.pkg` to the release in about ten minutes:
+   `ProMatch-0.2.0-mac.pkg` and `Uninstall-ProMatch.pkg` to the release in about ten minutes:
 
    ```bash
    gh run watch --repo thinkvp/ProMatch
    ```
 
    (A `.pkg` built on a Mac instead goes up with
-   `gh release upload v0.2.0 release/ProMatch-0.2.0-mac.pkg`.)
+   `gh release upload v0.2.0 release/ProMatch-0.2.0-mac.pkg release/Uninstall-ProMatch.pkg`.)
+   Every release needs the uninstaller: the docs link it from the latest release.
 
    The tag must be `v` + the version. Panels see it within a day, or at once when the version
    number at the bottom of the panel is clicked.
