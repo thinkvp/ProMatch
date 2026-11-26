@@ -31,13 +31,12 @@ import { join, resolve } from 'node:path'
 const ROOT = resolve('.')
 const RELEASE = join(ROOT, 'release')
 const STAGE = join(RELEASE, 'stage-mac')
+const PAYLOAD = join(STAGE, 'root')
 const SCRIPTS = join(STAGE, 'scripts')
 const RESOURCES = join(STAGE, 'resources')
 const CEP_DIR = 'Library/Application Support/Adobe/CEP/extensions/ProMatch'
-const EFFECT_DIR = 'Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin'
-// Payload roots: the panel folder's and the bundle's contents (see "packages").
-const PANEL = join(STAGE, 'panel-root')
-const EFFECT_ROOT = join(STAGE, 'effect-root')
+const MEDIACORE_DIR = 'Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore'
+const PANEL = join(PAYLOAD, CEP_DIR)
 const UNINSTALL_STAGE = join(STAGE, 'uninstall')
 const UNINSTALLER_NAME = 'Uninstall-ProMatch.pkg'
 const APPS_DIR = 'Applications/ProMatch'
@@ -94,7 +93,7 @@ if (statSync(PLUGIN_BIN).mtimeMs < newestSource) console.warn('package-mac: ProM
 run(process.execPath, ['esbuild.mjs'])
 rmSync(STAGE, { recursive: true, force: true })
 mkdirSync(join(PANEL, 'dist'), { recursive: true })
-mkdirSync(EFFECT_ROOT, { recursive: true })
+mkdirSync(join(PAYLOAD, MEDIACORE_DIR), { recursive: true })
 mkdirSync(SCRIPTS, { recursive: true })
 mkdirSync(RESOURCES, { recursive: true })
 for (const f of PANEL_FILES) {
@@ -104,9 +103,8 @@ for (const f of PANEL_FILES) {
 // Inside the panel folder, so the signature covers them (see package-win.mjs).
 cpSync('THIRD-PARTY-NOTICES.md', join(PANEL, 'THIRD-PARTY-NOTICES.md'))
 cpSync('LICENSE', join(PANEL, 'LICENSE.txt'))
-// ditto keeps the bundle exactly as signed (no extended attributes added). It
-// copies the bundle's contents: EFFECT_ROOT/Contents/..., installed as the bundle.
-run('/usr/bin/ditto', ['--norsrc', '--noextattr', PLUGIN, EFFECT_ROOT])
+// ditto keeps the bundle exactly as signed (no extended attributes added).
+run('/usr/bin/ditto', ['--norsrc', '--noextattr', PLUGIN, join(PAYLOAD, MEDIACORE_DIR, 'ProMatch.plugin')])
 
 let signed = false
 const signCmd = findTool('ZXPSIGNCMD', 'ZXPSignCmd', [join(ROOT, 'tools', 'ZXPSignCmd')])
@@ -141,8 +139,7 @@ ${body}
 `
 // Installer and uninstaller: same checks (macOS 11+, Premiere and Media Encoder closed).
 // `opener` names it in the "close Premiere, then open ... again" message.
-// `pkgs` ({ id, file }) are installed in order, as one hidden choice.
-function distributionXml({ title, opener, license, choiceId, pkgs }) {
+function distributionXml({ title, opener, license, pkgId, pkgFile }) {
   return `<?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>${xml(title)}</title>
@@ -173,10 +170,10 @@ ${license ? '    <license file="LICENSE.txt" mime-type="text/plain"/>\n' : ''}  
         return true;
     }
     ]]></script>
-    <choices-outline><line choice="default"><line choice="${choiceId}"/></line></choices-outline>
+    <choices-outline><line choice="default"><line choice="${pkgId}"/></line></choices-outline>
     <choice id="default"/>
-    <choice id="${choiceId}" visible="false">${pkgs.map((p) => `<pkg-ref id="${p.id}"/>`).join('')}</choice>
-${pkgs.map((p) => `    <pkg-ref id="${p.id}" version="${xml(version)}" onConclusion="none">${p.file}</pkg-ref>`).join('\n')}
+    <choice id="${pkgId}" visible="false"><pkg-ref id="${pkgId}"/></choice>
+    <pkg-ref id="${pkgId}" version="${xml(version)}" onConclusion="none">${pkgFile}</pkg-ref>
 </installer-gui-script>
 `
 }
@@ -195,15 +192,13 @@ writeFileSync(
   join(unScripts, 'postinstall'),
   `#!/bin/sh
 # Uninstall ProMatch (any version): the panel, the effect, this uninstaller's installed
-# copy and the installer's receipts.
+# copy and the installer's receipt.
 # Kept: sessions in ~/Library/Application Support/ProMatch and LUTs beside projects.
 rm -rf "/${CEP_DIR}"
-rm -rf "/${EFFECT_DIR}"
+rm -rf "/${MEDIACORE_DIR}/ProMatch.plugin"
 rm -f "/${APPS_DIR}/${LOCAL_UNINSTALLER}"
 rmdir "/${APPS_DIR}" 2>/dev/null
-for id in com.promatch.pkg com.promatch.pkg.panel; do
-  /usr/sbin/pkgutil --forget "$id" >/dev/null 2>&1
-done
+/usr/sbin/pkgutil --forget com.promatch.pkg >/dev/null 2>&1
 exit 0
 `,
 )
@@ -221,7 +216,7 @@ writeFileSync(
   page(`<p><b>Uninstall ProMatch</b></p>
 <p>This removes ProMatch from this Mac, whichever version is installed:</p>
 <ul><li>the ProMatch panel: /${xml(CEP_DIR)}</li>
-<li>the ProMatch effect: /${xml(EFFECT_DIR)}</li>
+<li>the ProMatch effect: /${xml(MEDIACORE_DIR)}/ProMatch.plugin</li>
 <li>this uninstaller's copy in Applications ▸ ProMatch, if there is one</li></ul>
 <p>Nothing else is touched. Your ProMatch sessions and the LUTs saved beside your projects are kept.
 Projects that use the ProMatch effect still open, with the effect shown as missing until it is installed again.</p>
@@ -239,8 +234,8 @@ writeFileSync(
     title: 'Uninstall ProMatch',
     opener: 'Uninstall ProMatch',
     license: false,
-    choiceId: 'com.promatch.uninstall',
-    pkgs: [{ id: 'com.promatch.uninstall', file: 'Uninstall-component.pkg' }],
+    pkgId: 'com.promatch.uninstall',
+    pkgFile: 'Uninstall-component.pkg',
   }),
 )
 const unOut = join(RELEASE, UNINSTALLER_NAME)
@@ -249,9 +244,10 @@ run('/usr/bin/productbuild', ['--distribution', unDistribution, '--resources', u
 console.log(unOut.slice(ROOT.length + 1))
 // The copy on the Mac (Applications ▸ ProMatch ▸ Uninstall ProMatch) goes in
 // the installer's scripts, and postinstall puts it in place. Not in the
-// payload: that would carry an /Applications entry (root:wheel, the real one is
-// root:admin), and the payload holds nothing ProMatch doesn't own (see
-// "packages"). Copied by a root script, it isn't quarantined: it opens without
+// payload: that would add an /Applications entry (root:wheel; the real one is
+// root:admin). The Installer left existing folders' permissions alone in a
+// test (docs/MAC.md), but that isn't documented, and a script needs no entry
+// at all. Copied by a root script, it isn't quarantined: it opens without
 // the "can't check for malicious software" step.
 cpSync(unOut, join(SCRIPTS, LOCAL_UNINSTALLER))
 
@@ -264,7 +260,7 @@ writeFileSync(
   `#!/bin/sh
 # ProMatch ${version}: clear the previous install.
 rm -rf "/${CEP_DIR}"
-rm -rf "/${EFFECT_DIR}"
+rm -rf "/${MEDIACORE_DIR}/ProMatch.plugin"
 exit 0
 `,
 )
@@ -292,42 +288,28 @@ chmodSync(join(SCRIPTS, 'preinstall'), 0o755)
 chmodSync(join(SCRIPTS, 'postinstall'), 0o755)
 
 // ------------------------------------------------------------- packages
-// One component per item, rooted at the item itself: the payload's top entry
-// is ProMatch.plugin (or the panel folder), never a folder above it. A payload
-// rooted at / carried every parent folder (/Library/Application Support/Adobe,
-// CEP/extensions, MediaCore, ...) as root:wheel 0755, with pkgbuild's
-// overwrite-permissions. The Installer left existing ones alone on macOS 14
-// (docs/MAC.md), but that isn't documented, and those folders belong to Adobe
-// and other plug-ins. Missing parents are created as needed.
-// The effect's component runs the scripts and comes first: preinstall clears
-// both old items before either is put in place.
-function componentPkg({ root, id, location, file, scripts }) {
-  // Never "relocated" to another copy of a bundle the Installer finds (a dev
-  // build, say). Rooted inside the bundle there is none to find; kept anyway.
-  const plistPath = join(STAGE, `${id}.plist`)
-  run('/usr/bin/pkgbuild', ['--analyze', '--root', root, plistPath])
-  writeFileSync(
-    plistPath,
-    readFileSync(plistPath, 'utf8')
-      .replace(/<key>BundleIsRelocatable<\/key>\s*<true\/>/g, '<key>BundleIsRelocatable</key>\n\t\t<false/>')
-      .replace(/<key>BundleIsVersionChecked<\/key>\s*<true\/>/g, '<key>BundleIsVersionChecked</key>\n\t\t<false/>'),
-  )
-  run('/usr/bin/pkgbuild', [
-    '--root', root,
-    '--component-plist', plistPath,
-    ...(scripts ? ['--scripts', scripts] : []),
-    '--identifier', id,
-    '--version', version,
-    '--install-location', location,
-    '--ownership', 'recommended',
-    join(STAGE, file),
-  ])
-  return { id, file }
-}
-const components = [
-  componentPkg({ root: EFFECT_ROOT, id: 'com.promatch.pkg', location: `/${EFFECT_DIR}`, file: 'ProMatch-effect.pkg', scripts: SCRIPTS }),
-  componentPkg({ root: PANEL, id: 'com.promatch.pkg.panel', location: `/${CEP_DIR}`, file: 'ProMatch-panel.pkg' }),
-]
+// The plug-in must land where the payload says, not be "relocated" by the
+// Installer to some other copy of the bundle it finds (a dev build, say).
+const components = join(STAGE, 'components.plist')
+run('/usr/bin/pkgbuild', ['--analyze', '--root', PAYLOAD, components])
+const plist = readFileSync(components, 'utf8')
+writeFileSync(
+  components,
+  plist
+    .replace(/<key>BundleIsRelocatable<\/key>\s*<true\/>/g, '<key>BundleIsRelocatable</key>\n\t\t<false/>')
+    .replace(/<key>BundleIsVersionChecked<\/key>\s*<true\/>/g, '<key>BundleIsVersionChecked</key>\n\t\t<false/>'),
+)
+const component = join(STAGE, 'ProMatch-component.pkg')
+run('/usr/bin/pkgbuild', [
+  '--root', PAYLOAD,
+  '--component-plist', components,
+  '--scripts', SCRIPTS,
+  '--identifier', 'com.promatch.pkg',
+  '--version', version,
+  '--install-location', '/',
+  '--ownership', 'recommended',
+  component,
+])
 
 cpSync('LICENSE', join(RESOURCES, 'LICENSE.txt'))
 writeFileSync(
@@ -352,8 +334,8 @@ writeFileSync(
     title: `ProMatch ${version}`,
     opener: 'the ProMatch installer',
     license: true,
-    choiceId: 'com.promatch',
-    pkgs: components,
+    pkgId: 'com.promatch.pkg',
+    pkgFile: 'ProMatch-component.pkg',
   }),
 )
 const out = join(RELEASE, `ProMatch-${version}-mac${signed ? '' : '-UNSIGNED'}.pkg`)

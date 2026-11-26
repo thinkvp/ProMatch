@@ -130,7 +130,7 @@ else in them alone: the other items belong to Adobe and your other plug-ins.
 **Or in Terminal**, the same as the uninstaller:
 
 ```bash
-sudo rm -rf "/Library/Application Support/Adobe/CEP/extensions/ProMatch" "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" "/Applications/ProMatch" && for id in com.promatch.pkg com.promatch.pkg.panel; do sudo pkgutil --forget "$id" 2>/dev/null; done
+sudo rm -rf "/Library/Application Support/Adobe/CEP/extensions/ProMatch" "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" "/Applications/ProMatch" && sudo pkgutil --forget com.promatch.pkg
 ```
 
 ### If the panel doesn't appear
