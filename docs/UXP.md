@@ -27,7 +27,7 @@ Premiere ── premierepro API ── src/uxp/ (host.js) ══ message bridge 
 - `src/uxp/premiere.ts`: the `PM_*` jobs written with Premiere's UXP API.
 - `src/uxp/files.ts`: disk primitives with UXP's `fs`.
 - `src/uxp/main.ts`: answers requests, sends Premiere's panel colour, and writes a trace of the
-  bridge to `uxp-host.log` in the data folder.
+  bridge to `uxp-host.log` in the data folder while a `uxp-trace` file exists there.
 
 Both builds use the same data folder (`%APPDATA%\ProMatch`), so they share the calibrations and
 the saved matches. While the UXP build is a preview it's called **ProMatch (UXP)** and keeps its
@@ -43,7 +43,21 @@ npm run build:uxp
 This builds the panel and the plugin into `dist-uxp/`. In UXP Developer Tools: **Add Plugin** →
 `dist-uxp/manifest.json` → **Load**. The panel opens floating; it's also under
 **Window ▸ UXP Plugins ▸ ProMatch (UXP)**. After a rebuild, press **Reload** on its row. The plugin's
-console is under **Debug** there. `uxp-host.log` shows the bridge traffic without the UI.
+console is under **Debug** there. To see the bridge traffic without the UI, create an empty
+`uxp-trace` file in the data folder and reload: `uxp-host.log` then records every request.
+
+To install it the way users will:
+
+```bash
+npm run package:uxp
+```
+
+This writes `release/ProMatch-<version>-uxp.ccx`. Creative Cloud installs it on a double-click, or
+from the command line `UnifiedPluginInstallerAgent /install <file>.ccx` (in
+`C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent`).
+`/remove "ProMatch (UXP)"` takes it out. Unsigned, it installed for Premiere 26.3.2 and 27.0, and
+Premiere loads it at its next start. Unload the development copy in UXP Developer Tools first:
+both use the plugin ID `com.promatch.uxp`.
 
 Without Premiere: serve the repo root (the `panel-static` preview) and open `/uxp/harness.html`.
 It runs `dist-uxp/panel` with a stand-in plugin: an in-memory disk, plus a fake Premiere that
