@@ -3,6 +3,24 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
+## 0.3.1
+
+- **Calibration sees past the source clip.** With the source clip stacked on a track above the
+  target (or a title, caption or adjustment layer there), calibration captured that instead of
+  the test pattern and failed with "the captured frame isn't the test pattern". The tracks above
+  the target clip are now hidden for the instant of the capture, as they already were for frame
+  captures, and the Log says which. The pattern is placed for the target clip's framing, not the
+  top clip's, and with the playhead off the target the message now says so.
+- **The frames look like the Program Monitor in the shadows too.** With Premiere's Display
+  Color Management on (Preferences › General, its default), the panel now draws the frames and
+  swatches with Premiere's display curve instead of a plain gamma: measured on screen, within a
+  level of the Program Monitor's pixels, where shadows used to show up to 8/255 lighter, so the
+  After view looked flatter and less saturated than the Program Monitor. The preference is read
+  from Premiere's prefs file as last saved; the Log says which curve is used. Display only: the
+  match and the LUT are unchanged.
+- The target frame opens in the **After** view (also after **New match**), so the match shows as
+  soon as there are points.
+
 ## 0.3.0
 
 - **Colour-managed sequences with reframed clips.** Calibration (ACEScct and other
