@@ -68,14 +68,34 @@ const shellOps: Record<string, (...args: any[]) => Promise<unknown>> = {
   },
   /** Show this panel (Edit LUT asks while it is behind another one). */
   async showPanel() {
+    const tried: string[] = []
     const plugins = uxp.pluginManager?.plugins
-    if (!plugins) return false
-    for (const p of plugins) {
-      if (p.id === PLUGIN_ID && typeof p.showPanel === 'function') {
-        await p.showPanel(PANEL_ID)
-        return true
+    tried.push(`pluginManager ${typeof uxp.pluginManager}, plugins ${plugins ? [...plugins].map((p: any) => p.id).join('|') : 'none'}`)
+    for (const p of plugins ?? []) {
+      if (p.id !== PLUGIN_ID) continue
+      tried.push(`methods ${Object.getOwnPropertyNames(Object.getPrototypeOf(p)).join(',')}`)
+      if (typeof p.showPanel === 'function') {
+        try {
+          await p.showPanel(PANEL_ID)
+          dlog(`showPanel: ${tried.join('; ')}; shown`)
+          return true
+        } catch (e) {
+          tried.push(`showPanel threw ${(e as Error).message}`)
+        }
       }
     }
+    try {
+      const panel = uxp.entrypoints?.getPanel?.(PANEL_ID)
+      tried.push(`entrypoints.getPanel ${panel ? Object.getOwnPropertyNames(Object.getPrototypeOf(panel)).join(',') : 'none'}`)
+      if (panel && typeof panel.show === 'function') {
+        await panel.show()
+        dlog(`showPanel: ${tried.join('; ')}; shown through entrypoints`)
+        return true
+      }
+    } catch (e) {
+      tried.push(`entrypoints threw ${(e as Error).message}`)
+    }
+    dlog(`showPanel: ${tried.join('; ')}; not shown`)
     return false
   },
 }
