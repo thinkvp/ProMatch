@@ -402,6 +402,12 @@ The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
   `ProMatch LUTs\Links` and copies missing ones into the data folder when it opens a
   project. Reopened without the data folder's links, the clip rendered the old stored LUT until
   the panel synced, then the match (GPU, build 18). This is what the UXP build uses.
+- **Calibration from UXP (2026-11-28).** On "SLOG3-Disabled Color Mgt-SYNC" switched to ACEScct
+  (saved, so the .prproj had it): the colour setup read as ACEScct (gamut compression), the
+  geometry as 1920×1080 at Scale 100%, Position 50% 50%. The pattern went through a link
+  (`lut=17 … pattern`) and read 99.5% consistent. The working-space LUT followed through a second
+  link. Before the save, the file still said Rec. 709 (the CEP build reads it live): the UXP
+  build only sees colour changes once the project is saved.
 
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 
