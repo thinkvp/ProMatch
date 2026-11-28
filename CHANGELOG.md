@@ -3,6 +3,15 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
+## 0.3.2
+
+- **The frames match the Program Monitor with Display Color Management off too.** The panel
+  now asks Premiere for the setting as it is (it used to read Premiere's prefs file, which only
+  changes when Premiere quits), and again whenever the panel gets focus, so switching it in
+  Preferences is picked up straight away. With it off, Premiere shows the picture as it is,
+  whatever the Viewer Gamma, and so does the panel now (measured: within a level; before, the
+  frames were drawn up to 12/255 darker).
+
 ## 0.3.1
 
 - **Calibration sees past the source clip.** With the source clip stacked on a track above the
