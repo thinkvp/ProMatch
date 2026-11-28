@@ -57,7 +57,10 @@ from the command line `UnifiedPluginInstallerAgent /install <file>.ccx` (in
 `C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent`).
 `/remove "ProMatch (UXP)"` takes it out. Unsigned, it installed for Premiere 26.3.2 and 27.0, and
 Premiere loads it at its next start. Unload the development copy in UXP Developer Tools first:
-both use the plugin ID `com.promatch.uxp`.
+both use the plugin ID `com.promatch.uxp`. Installing removes the development entry from UXP
+Developer Tools' list (add `dist-uxp/manifest.json` again afterwards). Reinstalling the same
+version seemed to keep the old files (a rebuilt 0.3.2 ran without that day's changes), so bump the
+version for each installed test build.
 
 Without Premiere: serve the repo root (the `panel-static` preview) and open `/uxp/harness.html`.
 It runs `dist-uxp/panel` with a stand-in plugin: an in-memory disk, plus a fake Premiere that
@@ -134,8 +137,9 @@ Limits:
 - On another computer the panel has to run once with the project open (a docked panel does).
 - A project never saved has no `ProMatch LUTs` beside it. Its link goes to
   `Documents\ProMatch LUTs\Links` and the panel says to move it.
-- Link files pile up, one per Apply (about 290 KB). Old ones may still be in use (undo, other
-  sequences), so nothing deletes them yet.
+- One link file is written per Apply (about 290 KB). After a UXP Apply the panel deletes this
+  match's link files over a day old that no clip in any sequence uses (`pruneLinks`, plugin
+  `PM_linksInUse`). Tested in Premiere: two such files went, the current and other matches' stayed.
 
 Re-run U4 on each Premiere release as well: if Adobe adds arbitrary-data parameters to UXP, none
 of this is needed.
