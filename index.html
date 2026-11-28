@@ -67,9 +67,9 @@
                         Scopes
                     </button>
                     <div class="seg" id="view-mode" role="group" aria-label="Target preview">
-                        <button data-mode="original" aria-pressed="true" title="Target as shot">Before</button>
+                        <button data-mode="original" aria-pressed="false" title="Target as shot">Before</button>
                         <button data-mode="split" aria-pressed="false" title="Before on the left, after on the right: drag the divider to wipe between them (double-click it to centre)">Split</button>
-                        <button data-mode="matched" aria-pressed="false" title="Target with the match applied">After</button>
+                        <button data-mode="matched" aria-pressed="true" title="Target with the match applied">After</button>
                     </div>
                 </div>
                 <div class="frames">
@@ -225,13 +225,13 @@
 
         <input type="file" id="file-input" accept="image/png,image/jpeg,image/tiff" hidden>
 
-    <!-- Viewer Gamma for the frames and swatches; exponents set by the panel (applyViewerGamma). -->
+    <!-- Viewer Gamma for the frames and swatches; curve set by the panel (applyViewerGamma). -->
     <svg class="defs" aria-hidden="true">
         <filter id="viewer-gamma-filter" color-interpolation-filters="sRGB">
             <feComponentTransfer>
-                <feFuncR type="gamma" exponent="1"/>
-                <feFuncG type="gamma" exponent="1"/>
-                <feFuncB type="gamma" exponent="1"/>
+                <feFuncR type="identity"/>
+                <feFuncG type="identity"/>
+                <feFuncB type="identity"/>
             </feComponentTransfer>
         </filter>
     </svg>

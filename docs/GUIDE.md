@@ -169,9 +169,11 @@ again after each new target capture.
 
 The pattern is drawn in the part of the clip that shows on screen, worked out from the clip's
 size and its Motion settings, so clips that don't match the sequence's size or are reframed
-(16:9 footage in a 9:16 sequence) calibrate too. For it to be read:
-- put the playhead over the target clip, with nothing on the tracks above it (titles, captions,
-  adjustment layers);
+(16:9 footage in a 9:16 sequence) calibrate too. For the capture, the tracks above the target
+clip that have something at the playhead (the source clip stacked over it, titles, captions,
+adjustment layers) are hidden for an instant, and its own track is shown if hidden; the Log
+says which. For it to be read:
+- put the playhead over the target clip;
 - set Motion > Rotation to 0 while calibrating, and leave out any effect after ProMatch that
   moves or crops the clip (Transform, Crop).
 

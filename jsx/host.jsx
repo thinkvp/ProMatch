@@ -188,6 +188,64 @@ function _pmCameraClip(seq) {
     return _pmTopClip(seq);
 }
 
+/**
+ * The clip calibration reads the test pattern from: the topmost video clip
+ * under the playhead that shows it, even on a hidden track: one carrying
+ * ProMatch with match `id`, or a selected one (Apply puts the pattern on
+ * those, and PM_clipGeometry runs before it has). Else the topmost visible
+ * clip, with `pattern` false. The source clip stacked above the target is
+ * the usual reason the topmost isn't it.
+ */
+function _pmPatternClip(seq, id) {
+    var pos = _pmTicks(seq.getPlayerPosition());
+    for (var t = seq.videoTracks.numTracks - 1; t >= 0; t--) {
+        var clip = _pmClipAt(seq.videoTracks[t], pos);
+        if (!clip) continue;
+        var fx = id ? _pmFindEffect(clip) : null;
+        if (clip.isSelected() || (fx && _pmMatchIdOf(fx.comp) === id)) return { clip: clip, track: t, pattern: true };
+    }
+    var top = _pmTopClip(seq);
+    if (top) top.pattern = false;
+    return top;
+}
+
+/**
+ * Hide the visible tracks above track #track that have a clip at `pos`, and
+ * show #track itself if it is hidden. Returns what to put back
+ * (_pmRestoreTracks), in the order changed.
+ */
+function _pmIsolateTrack(seq, track, pos) {
+    var tracks = [];
+    for (var t = track + 1; t < seq.videoTracks.numTracks; t++) {
+        var above = seq.videoTracks[t];
+        if (!_pmMuted(above) && _pmClipAt(above, pos)) {
+            above.setMute(1);
+            tracks.push({ track: above, muted: 0, n: t + 1 });
+        }
+    }
+    var own = seq.videoTracks[track];
+    if (_pmMuted(own)) {
+        own.setMute(0);
+        tracks.push({ track: own, muted: 1, n: track + 1 });
+    }
+    return tracks;
+}
+
+function _pmRestoreTracks(tracks) {
+    for (var j = tracks.length - 1; j >= 0; j--) {
+        try {
+            tracks[j].track.setMute(tracks[j].muted);
+        } catch (e) {}
+    }
+}
+
+/** The V numbers _pmIsolateTrack hid, and whether it showed the clip's own track. */
+function _pmIsolated(tracks, clipInfo) {
+    clipInfo.hidden = [];
+    for (var h = 0; h < tracks.length; h++) if (!tracks[h].muted) clipInfo.hidden.push(tracks[h].n);
+    clipInfo.shown = tracks.length > 0 && !!tracks[tracks.length - 1].muted;
+}
+
 /** What the panel is told about a captured clip, with what was on it then. */
 function _pmClipInfo(clip, t) {
     var multicam = false;
@@ -287,8 +345,12 @@ function PM_projectInfo() {
  * and the whole of its frame fitted into the sequence's when Motion shows
  * only part of it, turned 90° when that fits bigger (_pmFitWhole;
  * info.clip.whole says where and how, so the panel crops to it and turns it
- * back), all put back as soon as the export returns. Without
- * (calibration), the frame as the Program Monitor shows it.
+ * back), all put back as soon as the export returns. With `a.pattern`
+ * (calibration, the match ID), the clip showing the test pattern
+ * (_pmPatternClip) with the tracks above it hidden and its own shown, but
+ * otherwise as the Program Monitor shows it: info.clip.pattern is false when
+ * no clip under the playhead shows the pattern. With neither, the frame as
+ * the Program Monitor shows it.
  */
 function PM_captureFrame(argJson) {
     return _pmWrap(function (a) {
@@ -298,30 +360,31 @@ function PM_captureFrame(argJson) {
         var q = qe.project.getActiveSequence();
         var tc = q.CTI.timecode;
         var info = { timecode: tc, sequence: seq.name, width: seq.frameSizeHorizontal, height: seq.frameSizeVertical, clip: null };
-        var pick = a.raw ? _pmCameraClip(seq) : _pmTopClip(seq);
+        var pick = a.raw ? _pmCameraClip(seq) : a.pattern ? _pmPatternClip(seq, Math.round(Number(a.pattern))) : _pmTopClip(seq);
         if (pick) info.clip = _pmClipInfo(pick.clip, pick.track);
+        var pos = _pmTicks(seq.getPlayerPosition());
+        var tracks = [];
+        if (!a.raw && pick && pick.pattern) {
+            try {
+                tracks = _pmIsolateTrack(seq, pick.track, pos);
+                q.exportFramePNG(tc, a.path);
+            } finally {
+                _pmRestoreTracks(tracks);
+            }
+            _pmIsolated(tracks, info.clip);
+            info.clip.pattern = true;
+            return info;
+        }
         if (!a.raw || !pick) {
+            if (a.pattern && info.clip) info.clip.pattern = false;
             q.exportFramePNG(tc, a.path);
             return info;
         }
-        var pos = _pmTicks(seq.getPlayerPosition());
-        var tracks = [];
         var amounts = [];
         var keyedAmounts = 0;
         var fit = null;
         try {
-            for (var t = pick.track + 1; t < seq.videoTracks.numTracks; t++) {
-                var above = seq.videoTracks[t];
-                if (!_pmMuted(above) && _pmClipAt(above, pos)) {
-                    above.setMute(1);
-                    tracks.push({ track: above, muted: 0, n: t + 1 });
-                }
-            }
-            var own = seq.videoTracks[pick.track];
-            if (_pmMuted(own)) {
-                own.setMute(0);
-                tracks.push({ track: own, muted: 1, n: pick.track + 1 });
-            }
+            tracks = _pmIsolateTrack(seq, pick.track, pos);
             for (var k = 0; k < pick.clip.components.numItems; k++) {
                 var comp = pick.clip.components[k];
                 if (String(comp.matchName).indexOf(PM_EFFECT_MATCH) === -1) continue;
@@ -360,16 +423,10 @@ function PM_captureFrame(argJson) {
                     amounts[i].param.setValue(amounts[i].value, true);
                 } catch (e1) {}
             }
-            for (var j = tracks.length - 1; j >= 0; j--) {
-                try {
-                    tracks[j].track.setMute(tracks[j].muted);
-                } catch (e2) {}
-            }
+            _pmRestoreTracks(tracks);
         }
         // What the capture left out, for the panel's log.
-        info.clip.hidden = [];
-        for (var h = 0; h < tracks.length; h++) if (!tracks[h].muted) info.clip.hidden.push(tracks[h].n);
-        info.clip.shown = tracks.length > 0 && !!tracks[tracks.length - 1].muted;
+        _pmIsolated(tracks, info.clip);
         info.clip.bypassed = amounts.length;
         if (keyedAmounts) info.clip.keyedMatch = keyedAmounts;
         info.clip.raw = true;
@@ -674,7 +731,8 @@ function _pmFitWhole(seq, clip, qeItem) {
 
 /**
  * Where the clip at the playhead lands in the sequence frame, for the
- * calibration pattern (probePlacement in src/core/calibrate.ts). Premiere
+ * calibration pattern (probePlacement in src/core/calibrate.ts): with `a.id`
+ * the clip that will show it (_pmPatternClip), else the topmost. Premiere
  * hands effects the clip's own frame, which Motion then moves and scales
  * onto the sequence's: a 16:9 clip reframed in a 9:16 sequence shows only a
  * slice of it. Sizes in pixels with their pixel aspect; Motion's Position
@@ -683,8 +741,8 @@ function _pmFitWhole(seq, clip, qeItem) {
  * degrees; crop (Premiere 26+) left, top, right, bottom in percent. media
  * and motion are null when they can't be read.
  */
-function PM_clipGeometry() {
-    return _pmWrap(function () {
+function PM_clipGeometry(argJson) {
+    return _pmWrap(function (a) {
         var seq = app.project.activeSequence;
         if (!seq) throw new Error("No active sequence.");
         var par = 1;
@@ -692,7 +750,7 @@ function PM_clipGeometry() {
             par = _pmAspect(seq.getSettings().videoPixelAspectRatio);
         } catch (e0) {}
         var out = { sequence: { width: Number(seq.frameSizeHorizontal), height: Number(seq.frameSizeVertical), par: par }, clip: null, media: null, motion: null };
-        var top = _pmTopClip(seq);
+        var top = a.id ? _pmPatternClip(seq, Math.round(Number(a.id))) : _pmTopClip(seq);
         if (!top) return out;
         var clip = top.clip;
         out.clip = { name: clip.name, track: top.track + 1 };
@@ -729,7 +787,7 @@ function PM_clipGeometry() {
             out.motion = null;
         }
         return out;
-    }, "");
+    }, argJson);
 }
 
 /**

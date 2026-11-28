@@ -80,7 +80,7 @@ export class FrameView {
   private space = false
   private overCanvas = false
   private badge: HTMLButtonElement
-  mode: ViewMode = 'original'
+  mode: ViewMode = 'matched'
   /** Split view: where the divider sits, as a fraction of the view's width. */
   private splitAt = 0.5
   private splitDrag = false

@@ -44,6 +44,8 @@ export interface CaptureClip {
   hidden?: number[]
   /** Its own track was hidden, so shown for the capture. */
   shown?: boolean
+  /** Calibration capture: whether this clip shows the test pattern (false: none under the playhead does). */
+  pattern?: boolean
   /** ProMatch effects set to 0% for the capture. */
   bypassed?: number
   /** ProMatch effects left on because their Amount is keyframed: the capture includes their match. */
@@ -160,8 +162,14 @@ export async function diagnose(): Promise<string> {
 }
 
 export const projectInfo = () => call<{ name: string | null; path: string | null }>('PM_projectInfo')
-/** The frame at the playhead; `raw`: the camera's clip alone, without ProMatch (PM_captureFrame). */
-export const captureFrame = (path: string, raw = true) => call<CaptureInfo>('PM_captureFrame', { path, raw })
+/** The frame at the playhead: the camera's clip alone, without ProMatch (PM_captureFrame). */
+export const captureFrame = (path: string) => call<CaptureInfo>('PM_captureFrame', { path, raw: true })
+/**
+ * The frame at the playhead for calibration: the clip showing match `id`'s
+ * test pattern with the tracks above it hidden, otherwise as the Program
+ * Monitor shows it (PM_captureFrame `pattern`).
+ */
+export const capturePattern = (path: string, id: number) => call<CaptureInfo>('PM_captureFrame', { path, pattern: id })
 export const selection = () => call<SelectedClip[]>('PM_selection')
 export const addLumetri = () => call<{ added: number; failed: string[] }>('PM_addLumetri')
 export const dumpEffects = () => call<EffectDump>('PM_dumpEffects')
@@ -196,8 +204,8 @@ export interface SequenceColour extends ColourSetup {
 }
 
 export const sequenceColour = () => call<SequenceColour>('PM_sequenceColour')
-/** How the clip at the playhead sits in the sequence frame (PM_clipGeometry), for the calibration pattern. */
-export const clipGeometry = () => call<ClipGeometry>('PM_clipGeometry')
+/** How the clip that will show match `id`'s calibration pattern sits in the sequence frame (PM_clipGeometry). */
+export const clipGeometry = (id: number) => call<ClipGeometry>('PM_clipGeometry', { id })
 
 /** Reselect the selected clips so Effect Controls redraws (the effect's LUT name). */
 export const refreshEffectControls = () => call<number>('PM_refreshEffectControls')

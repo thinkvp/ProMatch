@@ -169,6 +169,20 @@ const VIEWER_GAMMA_KEY = 'promatch.viewerGamma'
 /** What the panel's canvases show untouched: an sRGB display, about 2.2. */
 const PANEL_GAMMA = 2.2
 
+/**
+ * The viewer-gamma filter's curve, 256 points from 0 to 1 (feFuncX table).
+ * `managed` (Premiere's Display Color Management): the Program Monitor
+ * shows v as the light v^g, and the panel's pixels are shown as sRGB, so
+ * sRGB⁻¹(v^g). Else v^(g/2.2), for a plain 2.2 display.
+ */
+function viewerCurve(g: number, managed: boolean): number[] {
+  const srgb = (y: number) => (y <= 0.0031308 ? 12.92 * y : 1.055 * Math.pow(y, 1 / 2.4) - 0.055)
+  return Array.from({ length: 256 }, (_, i) => {
+    const v = i / 255
+    return managed ? srgb(Math.pow(v, g)) : Math.pow(v, g / PANEL_GAMMA)
+  })
+}
+
 /** ΔE bands used everywhere a match error is shown. */
 function grade(de: number): 'good' | 'ok' | 'bad' {
   return de < 2 ? 'good' : de < 5 ? 'ok' : 'bad'
@@ -335,6 +349,8 @@ export class App {
   private gammaChoice: 'auto' | number = 'auto'
   /** The project's Viewer Gamma as last saved (2.4 when never changed), or null if the file couldn't be read. */
   private projectGamma: number | null = null
+  /** Premiere's Display Color Management preference as last saved; null when unknown (taken as on, its default). */
+  private displayCm: boolean | null = null
 
   async init(): Promise<void> {
     this.views = {
@@ -940,7 +956,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     }
     $('#export-result').hidden = true
     this.scopes.setQualifier(null)
-    this.setViewMode('original')
+    this.setViewMode('matched')
     this.syncControls()
     this.applyLayout()
     log('New match: frames, points and settings cleared.')
@@ -1302,12 +1318,20 @@ Captured in ${setupName(colour)} colour management` : ''}`
     } catch (e) {
       log(`Could not read the project's Viewer Gamma (${(e as Error).message}).`, 'warn')
     }
-    if (g !== this.projectGamma) {
+    let cm: boolean | null = null
+    try {
+      cm = node.premiereDisplayColourManagement(this.premiere)
+    } catch {
+      cm = null
+    }
+    if (g !== this.projectGamma || cm !== this.displayCm) {
       this.projectGamma = g
+      this.displayCm = cm
       if (this.gammaChoice === 'auto') {
+        const how = cm === false ? 'Display Color Management off' : `Display Color Management ${cm === null ? 'taken as on' : 'on'}`
         log(
           g
-            ? `Viewer Gamma ${g} (project as last saved): the frames are shown as the Program Monitor shows them.`
+            ? `Viewer Gamma ${g} (project as last saved), ${how}: the frames are shown as the Program Monitor shows them.`
             : `The project's Viewer Gamma is unknown: frames are shown at ${PANEL_GAMMA}. Pick one in the bar if the Program Monitor looks different.`,
         )
       }
@@ -1316,16 +1340,27 @@ Captured in ${setupName(colour)} colour management` : ''}`
   }
 
   /**
-   * Show the frames as Premiere's Viewer Gamma would: a Rec.709 picture meant
-   * for a gamma-g display, on the panel's ~2.2 one, is v^(g/2.2). Display
-   * only: scopes, readouts and the match all use the real values.
+   * Show the frames as the Program Monitor does. With Display Color
+   * Management on, Premiere shows a Rec.709 value v as the light v^g (Viewer
+   * Gamma g) through the display's ICC profile; the panel's pixels are shown
+   * as sRGB, so the panel draws sRGB⁻¹(v^g). Measured on Windows with an sRGB
+   * display profile: within a level of the Program Monitor's pixels, where
+   * v^(g/2.2) left the shadows up to 6/255 light. With it off, v^(g/2.2) as
+   * before. Display only: scopes, readouts and the match use the real values.
    */
   private applyViewerGamma(): void {
     const auto = this.gammaChoice === 'auto'
     const g = auto ? (this.projectGamma ?? PANEL_GAMMA) : (this.gammaChoice as number)
-    const exponent = g / PANEL_GAMMA
-    for (const f of document.querySelectorAll('#viewer-gamma-filter feComponentTransfer > *')) f.setAttribute('exponent', exponent.toFixed(4))
-    const filter = Math.abs(exponent - 1) < 1e-3 ? 'none' : 'url(#viewer-gamma-filter)'
+    const table = viewerCurve(g, this.displayCm !== false)
+    // Chromium turns the table into 8-bit by truncating, half a level dark on
+    // average (measured: -0.49); half a level up makes that rounding (0.00).
+    const values = table.map((v) => Math.min(1, v + 0.5 / 255).toFixed(5)).join(' ')
+    for (const f of document.querySelectorAll('#viewer-gamma-filter feComponentTransfer > *')) {
+      f.setAttribute('type', 'table')
+      f.setAttribute('tableValues', values)
+    }
+    const identity = table.every((v, i) => Math.abs(v - i / (table.length - 1)) < 0.5 / 255)
+    const filter = identity ? 'none' : 'url(#viewer-gamma-filter)'
     document.documentElement.style.setProperty('--viewer-filter', filter)
     for (const role of ROLES) this.views[role].setDisplayFilter(filter)
     const sel = $('#viewer-gamma') as HTMLSelectElement
@@ -1762,7 +1797,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
    */
   private async calibrate(id: number, geometry: ClipGeometry | null, place: ProbePlacement | undefined): Promise<Calibration> {
     try {
-      return await this.readPattern(place)
+      return await this.readPattern(id, place, true)
     } catch (e) {
       let fitted: ProbePlacement | undefined
       try {
@@ -1776,7 +1811,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
         log(`Test pattern not found (${(e as Error).message.split('.')[0]}); trying again as for a clip with Scale to Frame Size on…`)
         await host.applyMatch(id, probeText(PROBE_N, fitted))
         try {
-          return await this.readPattern(fitted)
+          return await this.readPattern(id, fitted, false)
         } catch {
           // Report the first: it's the likelier setup.
         }
@@ -1785,11 +1820,26 @@ Captured in ${setupName(colour)} colour management` : ''}`
     }
   }
 
-  private async readPattern(place: ProbePlacement | undefined): Promise<Calibration> {
+  /**
+   * Capture the clip showing the pattern, with the tracks above it hidden for
+   * the instant (host capturePattern), and read it. `report`: say in the Log
+   * what was hidden (once per calibration).
+   */
+  private async readPattern(id: number, place: ProbePlacement | undefined, report: boolean): Promise<Calibration> {
     const base = node.join(node.capturesDir(), `calibration-${Date.now()}`)
-    await host.captureFrame(base, false)
+    const info = await host.capturePattern(base, id)
     const file = await node.waitForFile([`${base}.png`, base])
+    const clip = info.clip
+    if (report && clip?.pattern) {
+      const parts: string[] = []
+      if (clip.hidden?.length) parts.push(`${clip.hidden.map((t) => `V${t}`).join(', ')} above it hidden`)
+      if (clip.shown) parts.push(`V${clip.track} shown for it`)
+      if (parts.length) log(`  Pattern captured from ${clip.name} (V${clip.track}), ${parts.join(', ')} for the instant.`)
+    }
     try {
+      if (clip && clip.pattern === false) {
+        throw new Error(`the playhead is over ${clip.name} (V${clip.track}), which doesn't have this match. Put the playhead over the target clip`)
+      }
       return readProbe(await decodeImage(node.readDataUrl(file)), PROBE_N, place)
     } finally {
       node.remove(file)
@@ -1883,7 +1933,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
           let place: ProbePlacement | undefined
           let placeError: Error | null = null
           try {
-            geometry = await host.clipGeometry()
+            geometry = await host.clipGeometry(id)
             place = probePlacement(geometry)
           } catch (e) {
             if (geometry) placeError = e as Error

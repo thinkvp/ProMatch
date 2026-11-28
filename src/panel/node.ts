@@ -199,6 +199,40 @@ export function remove(p: string): void {
 
 let gammaCache: { path: string; mtime: number; gamma: number } | null = null
 
+/**
+ * Premiere's Preferences › General › Display Color Management for version
+ * `major` (26 for 26.x), as Premiere last wrote its prefs file (it writes it
+ * on quit): Documents/Adobe/Premiere Pro/<major>.0/Profile-<user>/Adobe
+ * Premiere Pro Prefs, key BE.Prefs.DisplayColorSpace.EnableDisplayColorManagement.
+ * null when there's no such file or key.
+ */
+export function premiereDisplayColourManagement(major: number): boolean | null {
+  if (!fs || !os || !(major > 0)) return null
+  const home = os.homedir()
+  const roots = [join(home, 'Documents'), ...(process.env.OneDrive ? [join(process.env.OneDrive, 'Documents')] : [])]
+  let best: { t: number; on: boolean } | null = null
+  for (const root of roots) {
+    const dir = join(root, 'Adobe', 'Premiere Pro', `${major}.0`)
+    let profiles: string[] = []
+    try {
+      profiles = fs.readdirSync(dir).filter((d) => d.startsWith('Profile-'))
+    } catch {
+      continue
+    }
+    for (const prof of profiles) {
+      const p = join(dir, prof, 'Adobe Premiere Pro Prefs')
+      try {
+        const m = /<BE\.Prefs\.DisplayColorSpace\.EnableDisplayColorManagement>\s*(true|false)/.exec(fs.readFileSync(p, 'utf8'))
+        const t = fs.statSync(p).mtimeMs
+        if (m && (!best || t > best.t)) best = { t, on: m[1] === 'true' }
+      } catch {
+        // Not this profile.
+      }
+    }
+  }
+  return best ? best.on : null
+}
+
 /** Premiere's Viewer Gamma when the project has never changed it. */
 export const DEFAULT_VIEWER_GAMMA = 2.4
 

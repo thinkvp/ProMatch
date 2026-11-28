@@ -239,7 +239,7 @@ export function readProbe(img: RgbaImage, n = PROBE_N, place?: ProbePlacement): 
   }
   if (!best || best.fit < 0.95) {
     throw new Error(
-      `the captured frame isn't the test pattern (match ${(best?.fit ?? 0).toFixed(2)}). Put the playhead over the target clip, with nothing on the tracks above it (titles, captions, adjustment layers) and no effect after ProMatch that moves or crops it`,
+      `the captured frame isn't the test pattern (match ${(best?.fit ?? 0).toFixed(2)}). Check nothing after ProMatch on the target clip moves or crops it (Transform, Crop, Motion rotation)`,
     )
   }
   return best
