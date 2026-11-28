@@ -60,9 +60,9 @@ captures the two fixtures.
 | Auto (OpenCV, face models) | **Works** | In the WebView, through a script tag; 22 pairs in ~1.5 s |
 | Edit LUT request → open match | **Works** in the harness | The panel watches `edit-request.json`. `bringToFront` asks the plugin (`pluginManager…showPanel`), not tried in Premiere |
 | Apply | **Works** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. Another computer gets the LUT through **link files kept beside the project** (`ProMatch LUTs\Links`), which the panel copies in when it opens the project there (below) |
-| Calibration (ACEScct etc.) | **No** | Needs clip geometry and the pattern capture in UXP (Apply's link would carry the pattern) |
+| Calibration (ACEScct etc.) | **Built, untested** | Geometry from Motion (by index) and the media size from project metadata. The pattern goes through the link, and the pattern capture isolates its clip. Scale to Frame Size is unknown, so both placements are tried |
 | Fit the whole clip for a capture (16:9 in 9:16) | **No** | No UXP getter for Scale to Frame Size; captures show the clip as framed |
-| Sequence colour setup | **Partial** | Linear compositing only. Working space, tone mapping and gamut compression aren't in UXP yet, so frames are labelled Rec. 709 |
+| Sequence colour setup | **As last saved** | Linear compositing live; working space, tone mapping and gamut compression from the saved `.prproj` (`core/prproj.ts`), since UXP has none of them. The panel says when a sequence isn't in the file yet |
 | Media colour space, Display Color Management | **Partial** | No UXP getter. Display CM falls back to Premiere's prefs file, as in CEP |
 | Reveal in Explorer | **Partial** | Opens the folder (UXP can't select the file) |
 
@@ -125,6 +125,24 @@ Limits:
 
 Re-run U4 on each Premiere release as well: if Adobe adds arbitrary-data parameters to UXP, none
 of this is needed.
+
+### What UXP offers (probe, 26.3.2)
+
+`PM_probe` (runs at load when `%APPDATA%\ProMatch\uxp-probe-request` exists, writes
+`uxp-probe.json`) lists the objects' methods and reads their plain getters:
+
+- `SequenceSettings`: bit depth, render quality, audio, frame rate/rect, pixel aspect,
+  `getCompositeInLinearColor`, editing mode, preview format. **No working colour space, tone mapping
+  or gamut compression.** `Project.getColorSettings()` only has the graphics white luminance.
+- `ClipProjectItem`: input/embedded LUT IDs, footage interpretation (frame rate, PAR, alpha,
+  fields), media path, proxy, `createSetScaleToFrameSizeAction` (no getter). **No media colour space
+  or frame size**; `Media` only has start and duration.
+- `Metadata.getProjectMetadata(projectItem)` gives the project-panel columns, including
+  `Column.Intrinsic.VideoInfo` ("1920 x 1080 (1.0)"): the media size.
+- `AppPreference.getValue` refuses Premiere's own preference keys ("not valid"); only the three in
+  `Constants.PreferenceKey` work. `Properties` holds nothing of the colour setup.
+- Motion's parameters read fine by index: Position and Anchor Point (points), Scale, Scale Width,
+  the uniform switch (named "  " in UXP), Rotation, Anti-flicker, Crop Left/Top/Right/Bottom.
 
 ### UXP quirks found (26.3.2)
 
