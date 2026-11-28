@@ -393,9 +393,11 @@ The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
 - **L2: sequence data (builds 16–18).** Premiere saves an AE effect's sequence data with the
   project and calls nothing when saving (no FLATTEN or GET_FLATTENED, even with
   NEEDS_FLATTENING set). It saves only a handle the effect hands over in `out_data`; in-place
-  writes reached the instance but not the file. On reopen, `SEQUENCE_RESETUP` with the data comes
+  writes reached the instance but not the file (see below). On reopen, `SEQUENCE_RESETUP` with the data comes
   only when Effect Controls first shows the clip; render clones never get it. The effect restores
-  a missing link file from it (tested with the link files moved away).
+  a missing link file from it (tested with the link files moved away). **But only the first
+  store sticks** (made when the clip had none). Later stores from `UPDATE_PARAMS_UI` are never
+  saved, whether written in place or handed over as a new handle (build 18).
 
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 
