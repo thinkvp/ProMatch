@@ -14,7 +14,8 @@
     "version:set": "node scripts/set-version.mjs",
     "package:win": "node scripts/package-win.mjs",
     "package:mac": "node scripts/package-mac.mjs",
-    "build:uxp": "node scripts/build-uxp.mjs"
+    "build:uxp": "node scripts/build-uxp.mjs",
+    "package:uxp": "node scripts/package-uxp.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
