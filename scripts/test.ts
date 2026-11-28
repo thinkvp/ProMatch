@@ -21,6 +21,7 @@ import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
 import { type ClipGeometry, PROBE_N, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
 import { sequenceColourFromProject } from '../src/core/prproj.ts'
+import { stripColourChunks } from '../src/core/png.ts'
 import { captureFitTests } from './capture-fit.ts'
 import { cameraB } from './synthetic.ts'
 
@@ -702,6 +703,27 @@ ${inner}
   check('  ...found by name when the GUID is not (entities in names too)', sequenceColourFromProject(xml, null, 'Interview & B-roll')?.working.name === 'Rec. 709')
   check('  ...and null for a sequence the file does not have', sequenceColourFromProject(xml, 'nope', 'Nope') === null)
   check('  ...ACEScct needs calibrating, plain Rec. 709 does not', needsCalibration(a!) && !needsCalibration({ ...r!, linearComposite: false }))
+}
+
+{
+  // Premiere's PNGs carry cICP; the panel drops colour chunks so every Chromium decodes the values written.
+  const chunk = (type: string, data: number[]) => {
+    const len = data.length
+    return [len >>> 24, (len >>> 16) & 255, (len >>> 8) & 255, len & 255, ...[...type].map((c) => c.charCodeAt(0)), ...data, 1, 2, 3, 4]
+  }
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...chunk('IHDR', Array(13).fill(7)), ...chunk('cICP', [1, 1, 0, 1]), ...chunk('pHYs', Array(9).fill(5)), ...chunk('IDAT', [9, 9, 9]), ...chunk('IEND', [])])
+  const out = stripColourChunks(png)
+  const types = (b: Uint8Array) => {
+    const t: string[] = []
+    for (let i = 8; i + 12 <= b.length; ) {
+      const len = (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]
+      t.push(String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]))
+      i += 12 + len
+    }
+    return t.join(',')
+  }
+  check('PNG colour chunks: cICP dropped, the rest kept in order', types(out) === 'IHDR,pHYs,IDAT,IEND' && out.length === png.length - 16, types(out))
+  check('  ...a PNG without them, or not a PNG, comes back as is', stripColourChunks(out) === out && stripColourChunks(new Uint8Array([1, 2, 3])).length === 3)
 }
 
 captureFitTests(check)

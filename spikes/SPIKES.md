@@ -408,6 +408,11 @@ The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
   (`lut=17 … pattern`) and read 99.5% consistent. The working-space LUT followed through a second
   link. Before the save, the file still said Rec. 709 (the CEP build reads it live): the UXP
   build only sees colour changes once the project is saved.
+- **cICP (2026-11-28).** That first UXP calibration was read through the WebView's colour
+  management (Premiere's PNGs carry cICP; Chromium 155 converts by it). With the colour chunks
+  dropped before decoding, the UXP and CEP calibrations of the same clip in the same ACEScct
+  sequence came out identical (14,739 values, max difference 0; both 99.65%). Fitted 9:16 captures
+  match the un-fitted reference (max 2/255 at edges) in both builds.
 
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 

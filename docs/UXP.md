@@ -60,8 +60,8 @@ captures the two fixtures.
 | Auto (OpenCV, face models) | **Works** | In the WebView, through a script tag; 22 pairs in ~1.5 s |
 | Edit LUT request → open match | **Works** in the harness | The panel watches `edit-request.json`. `bringToFront` asks the plugin (`pluginManager…showPanel`), not tried in Premiere |
 | Apply | **Works** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. Another computer gets the LUT through **link files kept beside the project** (`ProMatch LUTs\Links`), which the panel copies in when it opens the project there (below) |
-| Calibration (ACEScct etc.) | **Works** (tested on an ACEScct sequence: pattern read 99.5% consistent) | Geometry from Motion (by index) and the media size from project metadata. The pattern goes through the link, and the pattern capture isolates its clip. Scale to Frame Size is unknown, so both placements are tried |
-| Fit the whole clip for a capture (16:9 in 9:16) | **No** | No UXP getter for Scale to Frame Size; captures show the clip as framed |
+| Calibration (ACEScct etc.) | **Works** (same clip, same ACEScct sequence: the UXP and CEP calibrations are identical, all 14,739 values) | Geometry from Motion (by index) and the media size from project metadata. The pattern goes through the link, and the pattern capture isolates its clip. Scale to Frame Size is unknown, so both placements are tried |
+| Fit the whole clip for a capture (16:9 in 9:16) | **Works** | Ported from host.jsx; Motion by index, points as fractions. Matches the reference capture (max 2/255 at edges). Scale to Frame Size can't be read, so it's taken as off |
 | Sequence colour setup | **As last saved** | Linear compositing live; working space, tone mapping and gamut compression from the saved `.prproj` (`core/prproj.ts`), since UXP has none of them. The panel says when a sequence isn't in the file yet |
 | Media colour space, Display Color Management | **Partial** | No UXP getter. Display CM falls back to Premiere's prefs file, as in CEP |
 | Reveal in Explorer | **Partial** | Opens the folder (UXP can't select the file) |
@@ -158,3 +158,9 @@ of this is needed.
   flooring seconds × fps came out a frame early.
 - **Manifest.** `"icons": []` is refused ("Expected at least a single entry"); leave the key out.
 - **WebView.** It needs `allowLocalRendering` for `plugin:/` pages.
+- **Colour-managed image decoding.** Premiere's frame exports carry a `cICP` chunk (BT.709
+  primaries and transfer, full range). The WebView's Chromium 155 converts by it, darks about 10
+  levels darker; CEP's Chromium 99 ignores it. So every capture the UXP panel decoded was off until
+  `files.readDataUrl` started dropping PNG colour chunks (`core/png.ts`). Captures measured before
+  that (the first UXP calibration, early UXP matches) were wrong. Found because fitted captures,
+  re-saved by the panel's canvas, differed from CEP's while untouched exports were identical.

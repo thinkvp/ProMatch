@@ -185,15 +185,114 @@ function paramIndex(comp: any, name: string): number {
  * Set parameters on `item` in one undoable step: [component index, param
  * index, value]. Built from a fresh chain with no await in between.
  */
-async function setParams(project: any, item: any, label: string, values: Array<[number, number, number | boolean]>): Promise<boolean> {
+type ParamValue = number | boolean | [number, number]
+
+/** A keyframe for `v`: points as PointF (reads give arrays, 26.3), else a plain array. */
+function keyframeFor(param: any, v: ParamValue): any {
+  if (!Array.isArray(v)) return param.createKeyframe(v)
+  try {
+    return param.createKeyframe(new ppro.PointF(v[0], v[1]))
+  } catch {
+    return param.createKeyframe(v)
+  }
+}
+
+async function setParams(project: any, item: any, label: string, values: Array<[number, number, ParamValue]>): Promise<boolean> {
   if (!values.length) return true
   const chain = await item.getComponentChain()
   return transact(project, label, () =>
     values.map(([ci, pi, v]) => {
       const param = chain.getComponentAtIndex(ci).getParam(pi)
-      return param.createSetValueAction(param.createKeyframe(v), true)
+      return param.createSetValueAction(keyframeFor(param, v), true)
     }),
   )
+}
+
+interface Fit {
+  /** Motion values to put back, [component, param, value]; null if nothing changed. */
+  saved: Array<[number, number, ParamValue]> | null
+  rect: { x0: number; y0: number; x1: number; y1: number }
+  turn: number
+  width: number
+  height: number
+}
+
+/**
+ * As host.jsx _pmFitWhole: for a capture, fit the clip's whole frame into
+ * the sequence frame when Motion shows only part of it (16:9 footage in a
+ * 9:16 sequence) or smaller than it could, turned 90° when that fits
+ * bigger. Motion by index (0 Position, 1 Scale, 2 Scale Width, 3 uniform,
+ * 4 Rotation, 5 Anchor Point, 7-10 crops). Scale to Frame Size can't be
+ * read in UXP: taken as off (`stfUnknown`), the default.
+ */
+async function fitWhole(project: any, seq: any, item: any, pos: number): Promise<Fit | { keyframed: true } | null> {
+  const media = await mediaSize(item)
+  if (!media) return null
+  const chain = await item.getComponentChain()
+  let mi = -1
+  for (let k = 0; k < chain.getComponentCount(); k++) if ((await chain.getComponentAtIndex(k).getMatchName()) === 'AE.ADBE Motion') mi = k
+  if (mi < 0) return null
+  const motion = chain.getComponentAtIndex(mi)
+  const used = [0, 1, 2, 4, 5, 7, 8, 9, 10].filter((i) => i < motion.getParamCount())
+  for (const i of used) if (motion.getParam(i).isTimeVarying()) return { keyframed: true }
+  const at = tickTime(await clipTime(item, pos))
+  const val = async (i: number) => (i < motion.getParamCount() ? plain(await chain.getComponentAtIndex(mi).getParam(i).getValueAtTime(at)) : 0)
+  let spar = 1
+  try {
+    spar = aspect(await (await seq.getSettings()).getVideoPixelAspectRatio())
+  } catch {
+    spar = 1
+  }
+  const size = await seq.getFrameSize()
+  // Display units (pixels times pixel aspect), the space Motion works in.
+  const Sw = Number(size.width) * spar
+  const Sh = Number(size.height)
+  const Cw = media.width * media.par
+  const Ch = media.height
+  const g = 1 // Scale to Frame Size taken as off (see above)
+  // Never past 100%: upscaling adds no detail.
+  const f0 = Math.min(Sw / Cw, Sh / Ch, 1)
+  const f90 = Math.abs(spar - 1) < 0.001 ? Math.min(Sw / Ch, Sh / Cw, 1) : 0
+  const turn = f90 > f0 * 1.02
+  const f = turn ? f90 : f0
+  const fw = ((turn ? Ch : Cw) * f) / Sw
+  const fh = ((turn ? Cw : Ch) * f) / Sh
+  const out: Fit = { saved: null, rect: { x0: (1 - fw) / 2, y0: (1 - fh) / 2, x1: (1 + fw) / 2, y1: (1 + fh) / 2 }, turn: turn ? 90 : 0, width: media.width, height: media.height }
+  const p0 = (await val(0)) as number[]
+  const a0 = (await val(5)) as number[]
+  const sy = Number(await val(1)) / 100
+  const uniform = String(await val(3)) !== 'false'
+  const sx = uniform ? sy : Number(await val(2)) / 100
+  const Fw = Cw * g
+  const Fh = Ch * g
+  const cx0 = Number(p0[0]) * Sw - sx * Number(a0[0]) * Fw
+  const cy0 = Number(p0[1]) * Sh - sy * Number(a0[1]) * Fh
+  let cropped = false
+  for (const i of [7, 8, 9, 10]) if (Math.abs(Number(await val(i))) > 1e-6) cropped = true
+  const turned = Math.abs(Number(await val(4))) > 1e-6
+  const tol = 0.5
+  const inside = cx0 >= -tol && cy0 >= -tol && cx0 + sx * Fw <= Sw + tol && cy0 + sy * Fh <= Sh + tol
+  if (!cropped && !turned && inside && Math.min(sx, sy) * g >= f * 0.98) {
+    out.rect = { x0: cx0 / Sw, y0: cy0 / Sh, x1: (cx0 + sx * Fw) / Sw, y1: (cy0 + sy * Fh) / Sh }
+    out.turn = 0
+    return out
+  }
+  const wanted: Array<[number, ParamValue]> = [
+    [5, [0.5, 0.5]],
+    [0, [0.5, 0.5]],
+    [1, f * 100],
+    [2, f * 100],
+    [4, turn ? 90 : 0], // positive is clockwise (tested 27.0.0, CEP)
+    ...[7, 8, 9, 10].filter((i) => i < motion.getParamCount()).map((i) => [i, 0] as [number, ParamValue]),
+  ]
+  const saved: Array<[number, number, ParamValue]> = []
+  for (const [i] of wanted) {
+    const v = await val(i)
+    saved.push([mi, i, Array.isArray(v) ? [Number(v[0]), Number(v[1])] : (v as number)])
+  }
+  if (!(await setParams(project, item, 'ProMatch: fit the whole clip for the capture', wanted.map(([i, v]) => [mi, i, v])))) throw new Error('Premiere refused the Motion change')
+  out.saved = saved
+  return out
 }
 
 /**
@@ -534,6 +633,8 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
 
     const changed: Array<{ track: number; muted: boolean; n: number }> = []
     const restore: Array<[number, number, number]> = []
+    let fit: Awaited<ReturnType<typeof fitWhole>> = null
+    let fitError: string | null = null
     let keyed = 0
     try {
       for (let t = pick.track + 1; t < tracks.count; t++) {
@@ -565,10 +666,22 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
         if (v) restore.push([k, pi, v])
       }
       await setParams(project, await refind(tracks, pick, pos), 'ProMatch: capture without the match', restore.map(([k, pi]) => [k, pi, 0]))
+      try {
+        fit = await fitWhole(project, seq, await refind(tracks, pick, pos), pos)
+      } catch (e) {
+        fitError = (e as Error).message
+      }
       const file = await exportFrame(seq, time, a.path, width, height)
       // Put things back only once the frame is on disk.
       await waitForFile(file, 15000)
     } finally {
+      if (fit && 'saved' in fit && fit.saved) {
+        try {
+          await setParams(project, await refind(tracks, pick, pos), 'ProMatch: restore Motion after the capture', fit.saved)
+        } catch {
+          // The Log says the clip was refitted; Undo puts it back.
+        }
+      }
       try {
         if (restore.length) await setParams(project, await refind(tracks, pick, pos), 'ProMatch: restore the match', restore)
       } catch {
@@ -587,6 +700,9 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     clip.shown = changed.length > 0 && changed[changed.length - 1].muted
     clip.bypassed = restore.length
     if (keyed) clip.keyedMatch = keyed
+    if (fit && 'keyframed' in fit) clip.keyframed = true
+    else if (fit && 'rect' in fit) clip.whole = { rect: fit.rect, width: fit.width, height: fit.height, reframed: !!fit.saved, turn: fit.turn }
+    if (fitError) clip.fitError = fitError
     clip.raw = true
     return info
   },
@@ -883,6 +999,17 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     }
     const report: Record<string, unknown> = {}
     const { project, seq } = await context()
+    try {
+      // The frame as it is, nothing changed: compare with CEP's QE export.
+      const t = await seq.getPlayerPosition()
+      const sz = await seq.getFrameSize()
+      const env = (await fileOps.env()) as { appData: string }
+      const base = `${env.appData}\\ProMatch\\captures\\probe-export`
+      await exportFrame(seq, t, base, Math.round(Number(sz.width)), Math.round(Number(sz.height)))
+      report.export = `${base}.png ${sz.width}x${sz.height} in ${String(seq.name)}`
+    } catch (e) {
+      report.export = `threw ${(e as Error).message}`
+    }
     const statics = (c: any) => (c ? Object.getOwnPropertyNames(c).filter((k) => typeof c[k] === 'function') : 'none')
     report.metadataStatics = statics(ppro.Metadata)
     report.appPreferenceStatics = statics(ppro.AppPreference)
@@ -952,7 +1079,9 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
           for (let p = 0; p < comp.getParamCount(); p++) {
             const param = comp.getParam(p)
             try {
-              params[`${p} ${param.displayName}`] = { value: plainValue(await param.getValueAtTime(at)), keyed: param.isTimeVarying() }
+              const raw = plain(await param.getValueAtTime(at))
+              const xy = raw && typeof raw === 'object' ? { x: raw.x ?? raw[0], y: raw.y ?? raw[1], ctor: raw.constructor?.name } : undefined
+              params[`${p} ${param.displayName}`] = { value: xy ?? plainValue(raw), keyed: param.isTimeVarying() }
             } catch (e) {
               params[`${p} ${param.displayName}`] = `threw ${(e as Error).message}`
             }

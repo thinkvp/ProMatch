@@ -12,6 +12,7 @@
  * only the platform and home folder, which init() reads once at start-up.
  */
 import type { ColourSetup } from '../core/calibrate.ts'
+import { stripColourChunks } from '../core/png.ts'
 import { sequenceColourFromProject } from '../core/prproj.ts'
 import { call, inUxp } from './bridge.ts'
 
@@ -292,8 +293,11 @@ export async function readBytes(p: string): Promise<Uint8Array> {
 export async function readDataUrl(p: string): Promise<string> {
   const ext = extname(p).slice(1).toLowerCase()
   const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'tif' || ext === 'tiff' ? 'image/tiff' : ext === 'bmp' ? 'image/bmp' : 'image/png'
-  return `data:${mime};base64,${await need().readBase64(p)}`
+  const b64 = await need().readBase64(p)
+  if (mime !== 'image/png') return `data:${mime};base64,${b64}`
+  return `data:${mime};base64,${toBase64(stripColourChunks(fromBase64(b64)))}`
 }
+
 
 /**
  * Wait for the first of `candidates` to exist AND stop growing: Premiere writes
