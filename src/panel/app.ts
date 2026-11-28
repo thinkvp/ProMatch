@@ -173,13 +173,15 @@ const PANEL_GAMMA = 2.2
  * The viewer-gamma filter's curve, 256 points from 0 to 1 (feFuncX table).
  * `managed` (Premiere's Display Color Management): the Program Monitor
  * shows v as the light v^g, and the panel's pixels are shown as sRGB, so
- * sRGB⁻¹(v^g). Else v^(g/2.2), for a plain 2.2 display.
+ * sRGB⁻¹(v^g). Without it Premiere sends v to the screen as it is, whatever
+ * the Viewer Gamma, and so does the panel: no curve. Both measured on
+ * Windows against the Program Monitor's pixels: within a level.
  */
 function viewerCurve(g: number, managed: boolean): number[] {
   const srgb = (y: number) => (y <= 0.0031308 ? 12.92 * y : 1.055 * Math.pow(y, 1 / 2.4) - 0.055)
   return Array.from({ length: 256 }, (_, i) => {
     const v = i / 255
-    return managed ? srgb(Math.pow(v, g)) : Math.pow(v, g / PANEL_GAMMA)
+    return managed ? srgb(Math.pow(v, g)) : v
   })
 }
 
@@ -595,6 +597,11 @@ export class App {
       }
       if (this.gammaChoice === 'auto') void this.refreshProjectGamma()
       else this.applyViewerGamma()
+    })
+    // Back from Premiere's Preferences (or a saved project): pick up Display
+    // Color Management and the Viewer Gamma as they are now.
+    window.addEventListener('focus', () => {
+      if (this.premiere) void this.refreshProjectGamma()
     })
     this.applyViewerGamma()
 
@@ -1318,17 +1325,21 @@ Captured in ${setupName(colour)} colour management` : ''}`
     } catch (e) {
       log(`Could not read the project's Viewer Gamma (${(e as Error).message}).`, 'warn')
     }
-    let cm: boolean | null = null
-    try {
-      cm = node.premiereDisplayColourManagement(this.premiere)
-    } catch {
-      cm = null
+    // Live from Premiere; else its prefs file (written on quit); else its default, on.
+    let cm: boolean | null = await host.displayColourManagement().catch(() => null)
+    if (cm === null) {
+      try {
+        cm = node.premiereDisplayColourManagement(this.premiere)
+      } catch {
+        cm = null
+      }
     }
     if (g !== this.projectGamma || cm !== this.displayCm) {
       this.projectGamma = g
       this.displayCm = cm
-      if (this.gammaChoice === 'auto') {
-        const how = cm === false ? 'Display Color Management off' : `Display Color Management ${cm === null ? 'taken as on' : 'on'}`
+      if (cm === false) log('Display Color Management is off in Premiere: the frames are shown as they are, as the Program Monitor shows them.')
+      else if (this.gammaChoice === 'auto') {
+        const how = `Display Color Management ${cm === null ? 'taken as on' : 'on'}`
         log(
           g
             ? `Viewer Gamma ${g} (project as last saved), ${how}: the frames are shown as the Program Monitor shows them.`
@@ -1345,8 +1356,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * Gamma g) through the display's ICC profile; the panel's pixels are shown
    * as sRGB, so the panel draws sRGB⁻¹(v^g). Measured on Windows with an sRGB
    * display profile: within a level of the Program Monitor's pixels, where
-   * v^(g/2.2) left the shadows up to 6/255 light. With it off, v^(g/2.2) as
-   * before. Display only: scopes, readouts and the match use the real values.
+   * v^(g/2.2) left the shadows up to 6/255 light. With it off, Premiere sends
+   * v to the screen untouched (measured: within 0.3 of a level), so the
+   * frames are drawn as they are. Display only: scopes, readouts and the
+   * match use the real values.
    */
   private applyViewerGamma(): void {
     const auto = this.gammaChoice === 'auto'

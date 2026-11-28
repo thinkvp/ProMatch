@@ -530,6 +530,19 @@ function _pmClipsWithMatch(seq, id) {
  * working space (ACEScct...) effects see working-space values, not the
  * display picture, and the panel calibrates (src/core/calibrate.ts).
  */
+/**
+ * Preferences › General › Display Color Management as Premiere has it now
+ * (true/false), read from its live preferences; null when this Premiere
+ * doesn't have the key. The prefs file only gets it on quit.
+ */
+function PM_displayColourManagement() {
+    return _pmWrap(function () {
+        var key = "BE.Prefs.DisplayColorSpace.EnableDisplayColorManagement";
+        if (!app.properties || !app.properties.doesPropertyExist(key)) return null;
+        return String(app.properties.getProperty(key)) === "true";
+    }, "");
+}
+
 function PM_sequenceColour() {
     return _pmWrap(function () {
         var seq = app.project.activeSequence;

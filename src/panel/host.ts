@@ -204,6 +204,8 @@ export interface SequenceColour extends ColourSetup {
 }
 
 export const sequenceColour = () => call<SequenceColour>('PM_sequenceColour')
+/** Premiere's Display Color Management preference as it is now; null when it can't be read. */
+export const displayColourManagement = () => call<boolean | null>('PM_displayColourManagement')
 /** How the clip that will show match `id`'s calibration pattern sits in the sequence frame (PM_clipGeometry). */
 export const clipGeometry = (id: number) => call<ClipGeometry>('PM_clipGeometry', { id })
 
