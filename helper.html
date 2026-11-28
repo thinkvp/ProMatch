@@ -18,7 +18,7 @@
         (function () {
             var fs = require('fs')
             var path = require('path')
-            // Same folder as the panel (node.ts dataDir) and the effect (dataPath).
+            // Same folder as the panel (files.ts dataDir) and the effect (dataPath).
             var dir = process.platform === 'darwin'
                 ? path.join(require('os').homedir(), 'Library', 'Application Support', 'ProMatch')
                 : path.join(process.env.APPDATA, 'ProMatch')

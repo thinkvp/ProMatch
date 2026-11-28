@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html>
+<!--
+  Development harness: runs the UXP build's panel (dist-uxp/panel) in a plain
+  browser with a stand-in for the UXP plugin, so the bridge and the panel's
+  async file code can be exercised without Premiere. The stand-in answers the
+  same requests as src/uxp/main.ts, from an in-memory disk and a fake
+  Premiere whose captures are fixtures/camA-source.png and camB-target.png.
+
+  Serve the repo root (the "panel-static" preview, or python -m http.server)
+  after npm run build:uxp, and open /uxp/harness.html.
+  window.harness.disk holds the files; harness.reload() restarts the panel on
+  the same disk (session restore).
+-->
+<head>
+  <meta charset="utf-8" />
+  <title>ProMatch UXP harness</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #232323; }
+    iframe { border: 0; width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <iframe id="panel"></iframe>
+  <script>
+    const PANEL = '/dist-uxp/panel/'
+    const HOME = 'C:\\Users\\harness'
+    const disk = new Map() // path -> { b64, mtime }
+    const calls = []
+    let captures = 0
+
+    const enc = new TextEncoder()
+    const dec = new TextDecoder()
+    const toB64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s) }
+    const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const parent = (p) => p.replace(/[\\/][^\\/]*$/, '')
+    const put = (p, b64) => disk.set(p, { b64, mtime: Date.now() })
+    const need = (p) => { const f = disk.get(p); if (!f) throw new Error(`ENOENT: ${p}`); return f }
+
+    const fileOps = {
+      env: () => ({ platform: 'win32', home: HOME, appData: `${HOME}\\AppData\\Roaming`, oneDrive: null, pid: 4242 }),
+      stat: (p) => { const f = disk.get(p); return f ? { mtimeMs: f.mtime, size: f.b64.length } : null },
+      readText: (p) => dec.decode(fromB64(need(p).b64)),
+      writeText: (p, t) => put(p, toB64(enc.encode(t))),
+      readBase64: (p) => need(p).b64,
+      writeBase64: (p, b) => put(p, b),
+      listDir: (d) => { const pre = d.replace(/[\\/]+$/, '') + '\\'; const names = new Set(); for (const k of disk.keys()) if (k.startsWith(pre)) names.add(k.slice(pre.length).split('\\')[0]); return [...names] },
+      mkdirp: () => null,
+      rename: (a, b) => { for (const [k, v] of [...disk]) if (k === a || k.startsWith(a + '\\')) { disk.delete(k); disk.set(b + k.slice(a.length), v) } },
+      copyFile: (a, b) => put(b, need(a).b64),
+      remove: (p) => disk.delete(p),
+      reveal: () => null,
+      readPluginBase64: async (rel) => toB64(new Uint8Array(await (await fetch(PANEL + rel)).arrayBuffer())),
+    }
+
+    const fixture = async (name) => toB64(new Uint8Array(await (await fetch(`/fixtures/${name}`)).arrayBuffer()))
+    const hostOps = {
+      PM_ping: () => ({ app: 'Premiere Pro', version: '26.3.2 (harness)', hasActiveSequence: true, sequence: 'HARNESS' }),
+      PM_projectInfo: () => ({ name: 'harness.prproj', path: null }),
+      PM_captureFrame: async (a) => {
+        const source = captures++ % 2 === 0
+        put(`${a.path}.png`, await fixture(source ? 'camA-source.png' : 'camB-target.png'))
+        return { timecode: '00:00:01:00', sequence: 'HARNESS', width: 1920, height: 1080, clip: { name: source ? 'CamA' : 'CamB', track: source ? 2 : 1, multicam: false, effects: [], media: null, vignette: null, colorMode: false, raw: true, hidden: [], shown: false, bypassed: 0 } }
+      },
+      PM_sequenceColour: () => ({ sequence: 'HARNESS', working: { name: 'Rec. 709', isSceneReferred: false, primaries: 1, transfer: 1, matrix: 0 }, autoToneMap: false, gamutCompression: false, linearComposite: false }),
+      PM_displayColourManagement: () => null,
+      PM_selection: () => [],
+      PM_refreshEffectControls: () => 0,
+    }
+    const shellOps = { openExternal: () => null, showPanel: () => true }
+
+    const frame = document.getElementById('panel')
+    window.addEventListener('message', async (e) => {
+      if (e.source !== frame.contentWindow) return
+      let req
+      try { req = JSON.parse(e.data) } catch { return }
+      if (!req || req.pm !== 1) return
+      calls.push(`${req.channel}.${req.op}`)
+      const reply = (m) => frame.contentWindow.postMessage(JSON.stringify({ pm: 1, id: req.id, ...m }), '*')
+      try {
+        const table = { fs: fileOps, host: hostOps, shell: shellOps }[req.channel]
+        const fn = table && table[req.op]
+        if (!fn) throw new Error(`${req.op} is not in the harness`)
+        const data = await (req.channel === 'host' ? fn(req.args) : fn(...(req.args || [])))
+        reply({ ok: true, data: data === undefined ? null : data })
+      } catch (err) {
+        reply({ ok: false, error: String(err.message || err) })
+      }
+    })
+
+    async function load() {
+      // The panel page with window.uxpHost defined before panel.js runs, as UXP's WebView does.
+      let html = await (await fetch(PANEL + 'index.html', { cache: 'no-store' })).text()
+      const stub = `<base href="${PANEL}"><script>window.uxpHost = { postMessage: (m) => parent.postMessage(m, '*') }<\/script>`
+      // Absolute URLs too: the preload scanner fetches before <base> applies.
+      html = html.replace('<head>', `<head>${stub}`).replace(/(href|src)="(css|dist|vendor)\//g, `$1="${PANEL}$2/`)
+      frame.srcdoc = html
+    }
+    window.harness = { disk, calls, reload: load }
+    load()
+  </script>
+</body>
+</html>

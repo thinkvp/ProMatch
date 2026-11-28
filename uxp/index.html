@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      The UXP plugin's own page: just a WebView filling the panel. The panel
+      itself (the same index.html, css and dist/panel.js as the CEP build)
+      runs inside it, because UXP's canvas can't draw pixels
+      (spikes/SPIKES.md U2). host.js (src/uxp) answers the panel's requests
+      for Premiere and the disk over the message bridge (src/panel/bridge.ts).
+    -->
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+      body { display: flex; flex-direction: column; background-color: var(--uxp-host-background-color, #232323); }
+      #panel { flex: 1 1 auto; width: 100%; height: 100%; border: 0; }
+      #fallback { color: #ccc; font: 12px sans-serif; padding: 12px; display: none; }
+    </style>
+  </head>
+  <body>
+    <webview id="panel" src="plugin:/panel/index.html" uxpAllowInspector="true"></webview>
+    <div id="fallback"></div>
+    <script src="host.js"></script>
+  </body>
+</html>

@@ -1,0 +1,158 @@
+/**
+ * The UXP plugin's side of the bridge (the panel's side is
+ * src/panel/bridge.ts). The panel runs in the <webview> of uxp/index.html
+ * and asks for Premiere (premiere.ts), the disk (files.ts) and the shell;
+ * this answers each request and sends Premiere's panel colour when it
+ * changes.
+ */
+import { fileOps } from './files.ts'
+import { premiereOps, Unsupported } from './premiere.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+declare const require: (id: string) => any
+
+const uxp = require('uxp')
+const PLUGIN_ID = 'com.promatch.uxp'
+const PANEL_ID = 'promatch'
+
+const webview = document.getElementById('panel') as any
+
+/*
+ * A trace of the bridge in the data folder (uxp-host.log), readable without
+ * UXP Developer Tools: the plugin's console is only there.
+ */
+const trace: string[] = []
+let traceTimer: ReturnType<typeof setTimeout> | null = null
+function dlog(msg: string): void {
+  trace.push(`${new Date().toISOString()} ${msg}`)
+  if (trace.length > 400) trace.splice(0, trace.length - 400)
+  if (traceTimer) return
+  traceTimer = setTimeout(async () => {
+    traceTimer = null
+    try {
+      const env = (await fileOps.env()) as { appData: string }
+      const sep = env.appData.includes('/') ? '/' : '\\'
+      const dir = `${env.appData}${sep}ProMatch`
+      await fileOps.mkdirp(dir)
+      await fileOps.writeText(`${dir}${sep}uxp-host.log`, `${trace.join('\n')}\n`)
+    } catch {
+      // Tracing must never break the bridge.
+    }
+  }, 300)
+}
+
+function send(msg: unknown): void {
+  const text = JSON.stringify(msg)
+  try {
+    webview.postMessage(text)
+  } catch (e) {
+    dlog(`postMessage(text) threw ${(e as Error)?.message ?? e}; trying with '*'`)
+    try {
+      // Some UXP versions want a target origin.
+      webview.postMessage(text, '*')
+    } catch (e2) {
+      dlog(`postMessage(text, '*') threw ${(e2 as Error)?.message ?? e2}`)
+    }
+  }
+}
+
+/** News for the panel (bridge.ts `on`). */
+function emit(event: string, data: unknown): void {
+  send({ pm: 1, event, data })
+}
+
+const shellOps: Record<string, (...args: any[]) => Promise<unknown>> = {
+  async openExternal(url: string) {
+    if (!/^https:\/\//.test(url)) throw new Error('Only https links open from the panel.')
+    await uxp.shell.openExternal(url)
+  },
+  /** Show this panel (Edit LUT asks while it is behind another one). */
+  async showPanel() {
+    const plugins = uxp.pluginManager?.plugins
+    if (!plugins) return false
+    for (const p of plugins) {
+      if (p.id === PLUGIN_ID && typeof p.showPanel === 'function') {
+        await p.showPanel(PANEL_ID)
+        return true
+      }
+    }
+    return false
+  },
+}
+
+async function handle(req: { id: number; channel: string; op: string; args?: unknown }): Promise<unknown> {
+  if (req.channel === 'host') {
+    const fn = premiereOps[req.op]
+    if (!fn) throw new Error(`${req.op} is not in the UXP build.`)
+    return fn(req.args)
+  }
+  const table = req.channel === 'fs' ? fileOps : req.channel === 'shell' ? shellOps : null
+  const fn = table?.[req.op]
+  if (!fn) throw new Error(`Unknown request ${req.channel}.${req.op}.`)
+  return fn(...((req.args as unknown[]) ?? []))
+}
+
+webview.addEventListener('message', (e: any) => {
+  let req: any
+  try {
+    // UXP hands the page's string over JSON-encoded once more (tested 26.3.2).
+    req = e.message ?? e.data
+    for (let i = 0; i < 3 && typeof req === 'string'; i++) req = JSON.parse(req)
+  } catch {
+    return
+  }
+  if (!req || req.pm !== 1 || typeof req.id !== 'number') {
+    dlog(`ignored message: ${String(e.message ?? e.data).slice(0, 120)}`)
+    return
+  }
+  dlog(`<- ${req.id} ${req.channel}.${req.op}`)
+  handle(req).then(
+    (data) => {
+      dlog(`-> ${req.id} ok`)
+      send({ pm: 1, id: req.id, ok: true, data: data === undefined ? null : data })
+    },
+    (err) => {
+      const stack = err?.stack ? String(err.stack).split('\n').slice(0, 6).join('\n') : ''
+      dlog(`-> ${req.id} error: ${err?.message ?? err}${stack ? `\n${stack}` : ''}`)
+      const msg = err instanceof Unsupported ? err.message : err?.message ? String(err.message) : String(err)
+      if (!(err instanceof Unsupported)) console.error(`ProMatch ${req.channel}.${req.op}:`, err)
+      send({ pm: 1, id: req.id, ok: false, error: msg })
+    },
+  )
+})
+
+// ------------------------------------------------------------------ theme
+
+/** "rgb(35, 35, 35)" or "#232323" -> [r, g, b]. */
+function parseColour(s: string): [number, number, number] | null {
+  const t = s.trim()
+  let m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(t)
+  if (m) return [Number(m[1]), Number(m[2]), Number(m[3])]
+  m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(t)
+  if (m) return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)]
+  return null
+}
+
+let lastTheme = ''
+function sendTheme(force = false): void {
+  try {
+    const bg = parseColour(getComputedStyle(document.body).getPropertyValue('--uxp-host-background-color'))
+    const key = bg ? bg.join(',') : ''
+    if (bg && (force || key !== lastTheme)) {
+      lastTheme = key
+      emit('theme', bg)
+    }
+  } catch {
+    // No theme variables: the panel keeps its dark defaults.
+  }
+}
+
+// The page sends nothing until it has loaded; tell it the colour then, and
+// whenever Premiere's brightness changes.
+webview.addEventListener('loadstop', () => {
+  dlog('webview loadstop')
+  sendTheme(true)
+})
+webview.addEventListener('loaderror', (e: any) => dlog(`webview loaderror ${e?.code ?? ''} ${e?.message ?? ''}`))
+dlog(`host.js loaded; webview ${webview ? webview.tagName : 'missing'}, postMessage ${typeof webview?.postMessage}`)
+setInterval(() => sendTheme(), 2000)

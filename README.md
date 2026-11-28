@@ -72,7 +72,8 @@ that made it.
 
 ## Roadmap
 
-- **UXP.** Move the panel from CEP to Adobe's UXP, which is replacing CEP in Premiere.
+- **UXP.** Move the panel from CEP to Adobe's UXP, which is replacing CEP in Premiere. Under way:
+  [docs/UXP.md](docs/UXP.md).
 
 ## Licence
 

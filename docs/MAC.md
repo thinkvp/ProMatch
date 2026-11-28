@@ -71,7 +71,7 @@ Premiere then loads the ad-hoc-signed effect without asking.
 
 | | |
 | --- | --- |
-| Data folder | `~/Library/Application Support/ProMatch` (panel `node.ts` `dataDir`, `helper.html`, effect `dataPath`). The helper and the effect create it if the panel hasn't run yet. |
+| Data folder | `~/Library/Application Support/ProMatch` (panel `files.ts` `dataDir`, `helper.html`, effect `dataPath`). The helper and the effect create it if the panel hasn't run yet. |
 | Paths in the effect | UTF-8 path helpers in `lut_engine.cpp` (`toUtf8`, `fromUtf8`, `openFile`); `wchar_t` is 32-bit on macOS. |
 | Change LUT, Edit LUT, alerts | `mac_ui.mm` (NSOpenPanel, NSAlert) behind `mac_ui.h`. |
 | GPU | Metal: `kernels/ProMatchLut.metal`, compiled from embedded source at runtime with fast math off (`metal_lut.mm`). CUDA and OpenCL are Windows-only; on an Intel Mac whose Premiere uses OpenCL, the effect renders on the CPU. |

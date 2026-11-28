@@ -43,7 +43,7 @@ import { type RgbaImage, sampleDisc } from '../core/sample.ts'
 import { FrameView, type Marker, type ViewMode } from './frame-view.ts'
 import * as host from './host.ts'
 import { clearErrorBadge, log } from './log.ts'
-import * as node from './node.ts'
+import * as files from './files.ts'
 import { loadFaces, loadOpenCv } from './opencv.ts'
 import { type ScopeLayer, ScopesView, type ToneScope } from './scopes-view.ts'
 
@@ -245,7 +245,7 @@ async function cropCapture(file: string, rect: FracRect, width: number, height: 
     const i = new Image()
     i.onload = () => res(i)
     i.onerror = () => rej(new Error(`could not read the capture ${file}`))
-    i.src = node.readDataUrl(file)
+    files.readDataUrl(file).then((url) => (i.src = url), rej)
   })
   const W = img.naturalWidth || width
   const H = img.naturalHeight || height
@@ -265,11 +265,7 @@ async function cropCapture(file: string, rect: FracRect, width: number, height: 
     out.data.set(back.data)
     ctx.putImageData(out, 0, 0)
   }
-  const png = c.toDataURL('image/png').split(',')[1]
-  const bin = atob(png)
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  node.writeBytes(file, bytes.buffer)
+  await files.writeBytes(file, files.fromBase64(c.toDataURL('image/png').split(',')[1]))
 }
 
 /** For the Log: the clip at the playhead, how it sits in the frame, and where the pattern goes. */
@@ -368,10 +364,12 @@ export class App {
     this.bindControls()
     this.bindKeys()
     this.applyLayout()
+    // Where the data folder is, before anything reads or writes it.
+    await files.init().catch((e) => log(`File access failed: ${(e as Error).message}`, 'error'))
     await this.connectHost()
     await this.restore()
     this.update()
-    this.watchEditRequests()
+    void this.watchEditRequests()
   }
 
   // -------------------------------------------------------------- setup
@@ -488,7 +486,7 @@ export class App {
     }
 
     // Test cases are files in the data folder: Premiere only.
-    ;($('#save-test-case') as HTMLButtonElement).hidden = !node.hasNode
+    ;($('#save-test-case') as HTMLButtonElement).hidden = !files.available
     $('#save-test-case').addEventListener('click', () => this.saveTestCase())
 
     for (const s of SLIDERS) {
@@ -661,7 +659,7 @@ export class App {
 
   private bindKeys(): void {
     // The shortcuts in tooltips say Ctrl; on macOS undo and redo are Cmd.
-    if (node.isMac) {
+    if (files.isMac) {
       for (const el of document.querySelectorAll<HTMLElement>('#undo, #redo, #clear-points')) {
         el.title = el.title.replace(/Ctrl\+/g, '⌘')
       }
@@ -681,7 +679,7 @@ export class App {
       const tag = (e.target as HTMLElement).tagName
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
       // Ctrl on Windows, Cmd on macOS.
-      if ((node.isMac ? e.metaKey : e.ctrlKey) && !e.altKey && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+      if ((files.isMac ? e.metaKey : e.ctrlKey) && !e.altKey && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
         if (e.key.toLowerCase() === 'y' || e.shiftKey) this.redo()
         else this.undo()
         e.preventDefault()
@@ -749,7 +747,7 @@ export class App {
       status.className = 'status ok'
       log(`Connected to ${info.app} ${info.version}${info.sequence ? ` — sequence "${info.sequence}"` : ''}`)
       // The effect's Change LUT browses this project's LUT folder.
-      void this.lutFolder().then((f) => node.writeText(node.join(node.dataDir(), 'lut-folder.txt'), f.dir))
+      void this.lutFolder().then((f) => files.writeText(files.join(files.dataDir(), 'lut-folder.txt'), f.dir))
       void this.refreshProjectGamma()
     } catch (e) {
       status.textContent = 'Host script failed'
@@ -902,19 +900,19 @@ Captured in ${setupName(colour)} colour management` : ''}`
 
   private async capture(role: Role): Promise<void> {
     try {
-      const base = node.join(node.capturesDir(), `${role}-${Date.now()}`)
+      const base = files.join(files.capturesDir(), `${role}-${Date.now()}`)
       log(`Capturing ${role} frame…`)
       const info = await host.captureFrame(base)
       // The colour setup it was captured under: Apply checks it hasn't changed since.
       const colour = await host.sequenceColour().catch(() => null)
       void this.refreshProjectGamma()
-      const file = await node.waitForFile([`${base}.png`, base])
+      const file = await files.waitForFile([`${base}.png`, base])
       // Just the clip: the bars around a clip fitted whole show the tracks below.
       const whole = info.clip?.whole
       if (whole) await cropCapture(file, whole.rect, info.width, info.height, whole.turn === 90)
       const who = info.clip ? info.clip.name : info.sequence
       const label = `${who} @ ${info.timecode}${info.clip?.multicam ? ' (multicam)' : ''}`
-      await this.loadImage(role, node.readDataUrl(file), label, file, colour, info.clip)
+      await this.loadImage(role, await files.readDataUrl(file), label, file, colour, info.clip)
       // A new frame shows other things in other places: the old points don't belong on it.
       this.clearPoints(` for the new ${role} frame`)
       // A new target may be a new clip or setup: measure afresh on the next Apply.
@@ -986,11 +984,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
 
   async openFile(role: Role, f: File): Promise<void> {
     let path: string | null = null
-    if (node.hasNode) {
+    if (files.available) {
       // Keep a copy so the session can be restored after a panel reload.
       const ext = (f.name.match(/\.[a-z0-9]+$/i)?.[0] ?? '.png').toLowerCase()
-      path = node.join(node.capturesDir(), `${role}-${Date.now()}${ext}`)
-      node.writeBytes(path, await f.arrayBuffer())
+      path = files.join(files.capturesDir(), `${role}-${Date.now()}${ext}`)
+      await files.writeBytes(path, await f.arrayBuffer())
     }
     await this.loadImage(role, URL.createObjectURL(f), f.name, path)
     this.clearPoints(` for the new ${role} frame`)
@@ -1317,11 +1315,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
 
   /** Re-read the project's Viewer Gamma (cheap unless the .prproj was saved since). */
   private async refreshProjectGamma(): Promise<void> {
-    if (!host.available || !node.hasNode) return
+    if (!host.available || !files.available) return
     let g: number | null = null
     try {
       const path = (await host.projectInfo()).path
-      if (path) g = await node.projectViewerGamma(path)
+      if (path) g = await files.projectViewerGamma(path)
     } catch (e) {
       log(`Could not read the project's Viewer Gamma (${(e as Error).message}).`, 'warn')
     }
@@ -1329,7 +1327,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     let cm: boolean | null = await host.displayColourManagement().catch(() => null)
     if (cm === null) {
       try {
-        cm = node.premiereDisplayColourManagement(this.premiere)
+        cm = await files.premiereDisplayColourManagement(this.premiere)
       } catch {
         cm = null
       }
@@ -1773,7 +1771,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     return toCube(lut, this.lutName, comments)
   }
 
-  /** The open project's LUT folder (see node.lutDir). */
+  /** The open project's LUT folder (see files.lutDir). */
   private async lutFolder(): Promise<{ dir: string; withProject: boolean }> {
     let projectPath: string | null = null
     if (host.available) {
@@ -1783,17 +1781,17 @@ Captured in ${setupName(colour)} colour management` : ''}`
         log(`Could not read the project path: ${(e as Error).message}`, 'warn')
       }
     }
-    return node.lutDir(projectPath)
+    return await files.lutDir(projectPath)
   }
 
   /**
    * Calibrations by sequence colour setup (working space and its switches),
    * saved in calibration.json in the data folder: measured once, then reused.
    */
-  private calibrations(): Record<string, Calibration> {
+  private async calibrations(): Promise<Record<string, Calibration>> {
     try {
-      const p = node.join(node.dataDir(), 'calibration.json')
-      return node.exists(p) ? JSON.parse(node.readText(p)) : {}
+      const p = files.join(files.dataDir(), 'calibration.json')
+      return (await files.exists(p)) ? JSON.parse(await files.readText(p)) : {}
     } catch {
       return {}
     }
@@ -1829,7 +1827,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
           // Report the first: it's the likelier setup.
         }
       }
-      throw new Error((e as Error).message + this.effectBuildHint(place))
+      throw new Error((e as Error).message + (await this.effectBuildHint(place)))
     }
   }
 
@@ -1839,9 +1837,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * what was hidden (once per calibration).
    */
   private async readPattern(id: number, place: ProbePlacement | undefined, report: boolean): Promise<Calibration> {
-    const base = node.join(node.capturesDir(), `calibration-${Date.now()}`)
+    const base = files.join(files.capturesDir(), `calibration-${Date.now()}`)
     const info = await host.capturePattern(base, id)
-    const file = await node.waitForFile([`${base}.png`, base])
+    const file = await files.waitForFile([`${base}.png`, base])
     const clip = info.clip
     if (report && clip?.pattern) {
       const parts: string[] = []
@@ -1853,9 +1851,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
       if (clip && clip.pattern === false) {
         throw new Error(`the playhead is over ${clip.name} (V${clip.track}), which doesn't have this match. Put the playhead over the target clip`)
       }
-      return readProbe(await decodeImage(node.readDataUrl(file)), PROBE_N, place)
+      return readProbe(await decodeImage(await files.readDataUrl(file)), PROBE_N, place)
     } finally {
-      node.remove(file)
+      void files.remove(file)
     }
   }
 
@@ -1865,10 +1863,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * after an update it runs the old one until restarted. The effect logs its
    * build when it loads (native ProMatch.cpp GlobalSetup).
    */
-  private effectBuildHint(place: ProbePlacement | undefined): string {
+  private async effectBuildHint(place: ProbePlacement | undefined): Promise<string> {
     if (!place) return ''
     try {
-      const builds = [...node.readText(node.join(node.dataDir(), 'effect.log')).matchAll(/GlobalSetup build (\d+)/g)]
+      const builds = [...(await files.readText(files.join(files.dataDir(), 'effect.log'))).matchAll(/GlobalSetup build (\d+)/g)]
       const build = builds.length ? Number(builds[builds.length - 1][1]) : null
       if (build !== null && build < 12) return `. Premiere is running ProMatch effect build ${build}, which can't place the pattern on a reframed clip: restart Premiere to load the updated effect`
     } catch {
@@ -1890,14 +1888,14 @@ Captured in ${setupName(colour)} colour management` : ''}`
       this.showResult('<div class="er-title">Nothing to apply yet</div><p class="small">Add at least one point on both frames.</p>', 'warn')
       return
     }
-    if (!node.hasNode || !host.available) return this.exportLut()
+    if (!files.available || !host.available) return this.exportLut()
     if (this.matchId === null) {
-      this.matchId = node.newMatchId()
+      this.matchId = files.newMatchId()
       this.scheduleSave() // a reload must keep updating the same clips
     }
     const lut = this.bakedLut()
     const text = this.cubeText(lut)
-    const fileName = `${node.safeFileName(this.lutName)}.cube`
+    const fileName = `${files.safeFileName(this.lutName)}.cube`
     try {
       // The frames show the picture under the colour setup they were captured
       // in. Under another one the same match would land on a different picture.
@@ -1919,24 +1917,32 @@ Captured in ${setupName(colour)} colour management` : ''}`
         return
       }
       const folder = await this.lutFolder()
-      const p = node.join(node.ensureDir(folder.dir), fileName)
-      node.writeText(p, text)
+      const p = files.join(await files.ensureDir(folder.dir), fileName)
+      await files.writeText(p, text)
       this.lastExport = p
       const id = this.matchId
       try {
-        this.saveMatch(folder.dir)
+        await this.saveMatch(folder.dir)
       } catch (e) {
         log(`Could not save the match for Edit LUT: ${(e as Error).message}`, 'warn')
       }
       // The effect's LUT button browses this folder (native lut_engine.cpp lutFolder).
-      node.writeText(node.join(node.dataDir(), 'lut-folder.txt'), folder.dir)
+      await files.writeText(files.join(files.dataDir(), 'lut-folder.txt'), folder.dir)
+      // The UXP build can't store the LUT in the effect yet (spikes/SPIKES.md
+      // U4), and calibration goes through the same parameter: hand over the .cube.
+      if (host.platform === 'uxp') {
+        const via = this.premiere >= 27 ? 'a Color Mode LUT operation' : 'Lumetri'
+        log(`UXP build: saved ${fileName}. The ProMatch effect can't be set from UXP yet, so apply it with ${via}.`, 'warn')
+        this.showLumetriSteps(p, folder.withProject, `<b>This UXP build can't put the match on clips yet</b>, so apply it with ${via}:`)
+        return
+      }
       let effectText = toEmbeddedText(lut, id, this.lutName)
       // Colour-managed sequence: the effect sees working-space values.
       let calNote: string | null = null
       let calWarn: string | null = null
       if (colour && needsCalibration(colour)) {
         const key = setupKey(colour)
-        const saved = this.calibrations()
+        const saved = await this.calibrations()
         // Measured afresh after each new target capture (another clip, or
         // something after the effect may have changed), else reused.
         let cal: Calibration | null = this.recalibrate ? null : (saved[key] ?? null)
@@ -1961,7 +1967,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
               if (placeError) throw placeError
               cal = await this.calibrate(id, geometry, place)
               saved[key] = cal
-              node.writeTextAtomic(node.join(node.dataDir(), 'calibration.json'), JSON.stringify(saved))
+              await files.writeTextAtomic(files.join(files.dataDir(), 'calibration.json'), JSON.stringify(saved))
               this.recalibrate = false
               log(`Calibrated for ${setupName(colour)}: pattern read ${(cal.fit * 100).toFixed(1)}% consistent${cal.flipped ? ' (upside down)' : ''}.`)
             } catch (e) {
@@ -2030,7 +2036,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
           `<p class="small">${names.join(', ')}. Press <b>Apply</b> again after more tuning; it updates in place.${calNote ? ` ${calNote}` : ''}</p>` +
           warnings.map((w) => `<p class="small">${w}</p>`).join('') +
           `<p class="small">LUT copy: <code>${escapeHtml(p)}</code><br><b>Multicam:</b> apply to the angle's clip inside the multicam <i>source</i> sequence, so every cut to that camera inherits it.</p>` +
-          `<div class="button-row"><button data-r="reveal">Show in ${node.fileManager}</button><button data-r="copy">Copy path</button></div>`,
+          `<div class="button-row"><button data-r="reveal">Show in ${files.fileManager}</button><button data-r="copy">Copy path</button></div>`,
         warnings.length ? 'warn' : 'ok',
       )
       this.renderProgress()
@@ -2044,7 +2050,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
   private showLumetriSteps(p: string, withProject: boolean, intro: string): void {
     copyText(p)
     this.showResult(
-      `<div class="er-title">Saved ${escapeHtml(node.basename(p))}</div>` +
+      `<div class="er-title">Saved ${escapeHtml(files.basename(p))}</div>` +
         `<p class="small"><code>${escapeHtml(p)}</code><br>${intro} Path copied to the clipboard.</p>` +
         '<ol class="steps">' +
         // Premiere 27 retired the Lumetri panel; Color Mode has LUT operations.
@@ -2055,7 +2061,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
             '<li>Lumetri Color ▸ <b>Basic Correction</b> ▸ <b>Input LUT</b> ▸ <b>Browse…</b>, then paste the path.</li>') +
         "<li><b>Multicam:</b> apply it to the angle's clip inside the multicam <i>source</i> sequence, so every cut to that camera inherits it.</li>" +
         '</ol>' +
-        `<div class="button-row"><button data-r="reveal">Show in ${node.fileManager}</button><button data-r="copy">Copy path</button></div>`,
+        `<div class="button-row"><button data-r="reveal">Show in ${files.fileManager}</button><button data-r="copy">Copy path</button></div>`,
       withProject ? 'ok' : 'warn',
     )
     $('#export-result').querySelector('[data-r="lumetri"]')?.addEventListener('click', () => this.addLumetri())
@@ -2066,7 +2072,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
   /** Without Premiere: download the .cube. */
   private async exportLut(): Promise<void> {
     const text = this.cubeText()
-    const fileName = `${node.safeFileName(this.lutName)}.cube`
+    const fileName = `${files.safeFileName(this.lutName)}.cube`
     const a = document.createElement('a')
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
     a.download = fileName
@@ -2083,7 +2089,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     box.hidden = false
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     box.querySelector('.close')?.addEventListener('click', () => (box.hidden = true))
-    box.querySelector('[data-r="reveal"]')?.addEventListener('click', () => this.lastExport && node.reveal(this.lastExport))
+    box.querySelector('[data-r="reveal"]')?.addEventListener('click', () => this.lastExport && files.reveal(this.lastExport))
     box.querySelector('[data-r="copy"]')?.addEventListener('click', () => {
       if (this.lastExport) copyText(this.lastExport)
       log('Path copied')
@@ -2105,9 +2111,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
       // Full values go to a file (blob params can be long); the log gets the
       // LUT-related ones, which are what the set-LUT spike is about.
       let where = ''
-      if (node.hasNode) {
-        const file = node.join(node.ensureDir(node.join(node.dataDir(), 'spikes')), `dump-${node.safeFileName(d.clip)}-${Date.now()}.json`)
-        node.writeText(file, JSON.stringify(d, null, 1))
+      if (files.available) {
+        const file = files.join(await files.ensureDir(files.join(files.dataDir(), 'spikes')), `dump-${files.safeFileName(d.clip)}-${Date.now()}.json`)
+        await files.writeText(file, JSON.stringify(d, null, 1))
         where = ` — full dump: ${file}`
       }
       const lines: string[] = []
@@ -2134,7 +2140,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     const raw = ($('#spike-value') as HTMLInputElement).value.trim()
     const value: string | number | null =
       raw === ''
-        ? this.lastExport ?? (node.hasNode ? node.newestCube((await this.lutFolder()).dir) : null)
+        ? this.lastExport ?? (files.available ? await files.newestCube((await this.lutFolder()).dir) : null)
         : /^-?\d+(\.\d+)?$/.test(raw)
           ? parseFloat(raw)
           : raw
@@ -2162,17 +2168,21 @@ Captured in ${setupName(colour)} colour management` : ''}`
 
   // -------------------------------------------------------------- session
 
+  /**
+   * The UXP preview build keeps its own session, so it and the CEP panel can
+   * be open side by side without overwriting each other's frames and points.
+   */
   private sessionPath(): string {
-    return node.join(node.dataDir(), 'session.json')
+    return files.join(files.dataDir(), host.platform === 'uxp' ? 'session-uxp.json' : 'session.json')
   }
 
   private scheduleSave(): void {
-    if (!node.hasNode || this.restoring) return
+    if (!files.available || this.restoring) return
     if (this.saveTimer) clearTimeout(this.saveTimer)
-    this.saveTimer = setTimeout(() => this.save(), 400)
+    this.saveTimer = setTimeout(() => void this.save(), 400)
   }
 
-  private save(): void {
+  private async save(): Promise<void> {
     const frames: Session['frames'] = {}
     for (const role of ROLES) {
       const f = this.frames[role]
@@ -2192,7 +2202,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
       optsVersion: 2,
     }
     try {
-      node.writeText(this.sessionPath(), JSON.stringify(s, null, 1))
+      await files.writeText(this.sessionPath(), JSON.stringify(s, null, 1))
     } catch (e) {
       log(`Could not save session: ${(e as Error).message}`, 'warn')
     }
@@ -2203,7 +2213,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * scripts/eval-options.ts and eval-grid.ts score settings on them. Every
    * camera pair and lighting set added makes the defaults more trustworthy.
    */
-  private saveTestCase(): void {
+  private async saveTestCase(): Promise<void> {
     const src = this.frames.source
     const tgt = this.frames.target
     const pairs = this.pairs.filter((p) => p.source && p.target && !p.auto && !p.off)
@@ -2217,15 +2227,15 @@ Captured in ${setupName(colour)} colour management` : ''}`
     }
     try {
       const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')
-      const name = node.safeFileName(`${src.label.split(' @')[0]} vs ${tgt.label.split(' @')[0]} ${stamp} ${pairs.length}pts`).replace(/\s+/g, '-')
-      const dir = node.ensureDir(node.join(node.dataDir(), 'eval', name))
+      const name = files.safeFileName(`${src.label.split(' @')[0]} vs ${tgt.label.split(' @')[0]} ${stamp} ${pairs.length}pts`).replace(/\s+/g, '-')
+      const dir = await files.ensureDir(files.join(files.dataDir(), 'eval', name))
       const frames: Session['frames'] = {}
       for (const [role, f] of [
         ['source', src],
         ['target', tgt],
       ] as const) {
-        const to = node.join(dir, `${role}${f.path!.slice(f.path!.lastIndexOf('.'))}`)
-        node.copyFile(f.path!, to)
+        const to = files.join(dir, `${role}${f.path!.slice(f.path!.lastIndexOf('.'))}`)
+        await files.copyFile(f.path!, to)
         frames[role] = { path: to, label: f.label, colour: f.colour, clip: f.clip }
       }
       const s: Session = {
@@ -2240,8 +2250,8 @@ Captured in ${setupName(colour)} colour management` : ''}`
         lutNameAuto: this.lutNameAuto,
         optsVersion: 2,
       }
-      const file = node.join(node.dataDir(), 'eval', `${name}.json`)
-      node.writeText(file, JSON.stringify(s, null, 1))
+      const file = files.join(files.dataDir(), 'eval', `${name}.json`)
+      await files.writeText(file, JSON.stringify(s, null, 1))
       log(`Saved test case: ${pairs.length} points, frames copied beside it (${file}).`)
     } catch (e) {
       log(`Could not save the test case: ${(e as Error).message}`, 'warn')
@@ -2251,10 +2261,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
   // ------------------------------------------------- saved matches (Edit LUT)
 
   /** The folder a match is kept in: <LUT folder>\Matches\<name> [<id>]. */
-  private matchDir(lutDir: string, id: number): string | null {
-    const root = node.join(lutDir, 'Matches')
-    const found = node.listDir(root).find((n) => n.endsWith(` [${id}]`))
-    return found ? node.join(root, found) : null
+  private async matchDir(lutDir: string, id: number): Promise<string | null> {
+    const root = files.join(lutDir, 'Matches')
+    const found = (await files.listDir(root)).find((n) => n.endsWith(` [${id}]`))
+    return found ? files.join(root, found) : null
   }
 
   /**
@@ -2262,21 +2272,21 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * the effect's Edit LUT can bring it back into the panel. Renamed with the
    * LUT, replaced on every Apply.
    */
-  private saveMatch(lutDir: string): void {
+  private async saveMatch(lutDir: string): Promise<void> {
     const src = this.frames.source
     const tgt = this.frames.target
     if (!src?.path || !tgt?.path || this.matchId === null) return
-    const want = node.join(node.ensureDir(node.join(lutDir, 'Matches')), `${node.safeFileName(this.lutName)} [${this.matchId}]`)
-    const had = this.matchDir(lutDir, this.matchId)
-    if (had && had !== want) node.rename(had, want)
-    const dir = node.ensureDir(want)
+    const want = files.join(await files.ensureDir(files.join(lutDir, 'Matches')), `${files.safeFileName(this.lutName)} [${this.matchId}]`)
+    const had = await this.matchDir(lutDir, this.matchId)
+    if (had && had !== want) await files.rename(had, want)
+    const dir = await files.ensureDir(want)
     const frames: Session['frames'] = {}
     for (const [role, f] of [
       ['source', src],
       ['target', tgt],
     ] as const) {
       const name = `${role}${f.path!.slice(f.path!.lastIndexOf('.'))}`
-      if (node.join(dir, name) !== f.path) node.copyFile(f.path!, node.join(dir, name))
+      if (files.join(dir, name) !== f.path) await files.copyFile(f.path!, files.join(dir, name))
       frames[role] = { path: name, label: f.label, colour: f.colour, clip: f.clip }
     }
     const s: Session = {
@@ -2292,7 +2302,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
       matchId: this.matchId,
       optsVersion: 2,
     }
-    node.writeTextAtomic(node.join(dir, 'match.json'), JSON.stringify(s, null, 1))
+    await files.writeTextAtomic(files.join(dir, 'match.json'), JSON.stringify(s, null, 1))
   }
 
   /**
@@ -2301,70 +2311,84 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * Load that match, and mark the request handled. A request from the last
    * minute is honoured at start-up too: that is the helper opening the panel.
    */
-  private watchEditRequests(): void {
-    if (!node.hasNode) return
-    const file = node.join(node.dataDir(), 'edit-request.json')
+  private async watchEditRequests(): Promise<void> {
+    if (!files.available) return
+    const file = files.join(files.dataDir(), 'edit-request.json')
     const opened = Date.now()
-    let seen = Date.now() - node.mtime(file) < 60_000 ? 0 : node.mtime(file)
+    const first = await files.mtime(file)
+    let seen = Date.now() - first < 60_000 ? 0 : first
     let closing = false
-    setInterval(() => {
-      const m = node.mtime(file)
+    // A tick reads and writes files (async in UXP): never two at once.
+    let busy = false
+    const tick = async () => {
+      const m = await files.mtime(file)
       if (closing || !m || m <= seen) return
       seen = m
       let r: { id: number; name?: string; handled?: boolean; reopened?: boolean }
       try {
-        r = JSON.parse(node.readText(file))
+        r = JSON.parse(await files.readText(file))
       } catch {
         return
       }
       if (r.handled || !(r.id > 0)) return
+      // While the CEP panel is installed (its helper is alive), Edit LUT is
+      // its job: only it can apply. The UXP build leaves the request alone.
+      if (host.platform === 'uxp' && (await this.helperAlive())) return
       // Premiere won't bring an open panel forward from behind another tab
       // (Effect Controls, in the same group), but it does show a panel it
       // opens. So close, and let the helper reopen this panel; the new one
       // loads the match. Only while the helper is alive, or the panel would
-      // just vanish.
+      // just vanish. CEP only: the UXP build has no helper (bringToFront asks
+      // the plugin instead).
       // A panel that has just opened is in front already.
-      if (!r.reopened && Date.now() - opened > 5000 && this.helperAlive()) {
-        this.save()
-        node.writeText(file, JSON.stringify({ ...r, reopened: true }))
+      if (host.platform === 'cep' && !r.reopened && Date.now() - opened > 5000 && (await this.helperAlive())) {
+        await this.save()
+        await files.writeText(file, JSON.stringify({ ...r, reopened: true }))
         // Closing can take longer than a tick: without this, the next tick read
         // its own write as a request, marked it handled and stayed open, so
         // the helper's reopen did nothing and the panel then closed for good.
         closing = true
-        seen = node.mtime(file)
+        seen = await files.mtime(file)
         host.closeSelf()
         return
       }
       try {
-        node.writeText(file, JSON.stringify({ ...r, handled: true }))
+        await files.writeText(file, JSON.stringify({ ...r, handled: true }))
       } catch {
         // Another reader has it open; it will be seen as handled next time.
       }
-      seen = node.mtime(file)
+      seen = await files.mtime(file)
       void this.openMatch(r.id, r.name ?? '')
+    }
+    setInterval(() => {
+      if (busy) return
+      busy = true
+      tick()
+        .catch(() => {})
+        .finally(() => (busy = false))
     }, 700)
   }
 
   /** The helper extension (helper.html) touches this file every 2 s. */
-  private helperAlive(): boolean {
-    return Date.now() - node.mtime(node.join(node.dataDir(), 'helper-alive')) < 6000
+  private async helperAlive(): Promise<boolean> {
+    return Date.now() - (await files.mtime(files.join(files.dataDir(), 'helper-alive'))) < 6000
   }
 
   private async openMatch(id: number, name: string): Promise<void> {
     // Show the panel, also when it is open behind another one.
     host.bringToFront()
     const folder = await this.lutFolder()
-    const dir = this.matchDir(folder.dir, id)
-    if (!dir || !node.exists(node.join(dir, 'match.json'))) {
-      log(`Edit LUT: no saved match ${id}${name ? ` (${name})` : ''} in ${node.join(folder.dir, 'Matches')}.`, 'warn')
+    const dir = await this.matchDir(folder.dir, id)
+    if (!dir || !(await files.exists(files.join(dir, 'match.json')))) {
+      log(`Edit LUT: no saved match ${id}${name ? ` (${name})` : ''} in ${files.join(folder.dir, 'Matches')}.`, 'warn')
       this.showResult(
-        `<div class="er-title">Can't open ${escapeHtml(name || 'that LUT')}</div><p class="small">Its match isn't saved in <code>${escapeHtml(node.join(folder.dir, 'Matches'))}</code>. Matches are kept from Apply onwards: one applied before, or with another project, isn't there.</p>`,
+        `<div class="er-title">Can't open ${escapeHtml(name || 'that LUT')}</div><p class="small">Its match isn't saved in <code>${escapeHtml(files.join(folder.dir, 'Matches'))}</code>. Matches are kept from Apply onwards: one applied before, or with another project, isn't there.</p>`,
         'warn',
       )
       return
     }
     if (this.matchId !== id && this.pairs.length && !window.confirm(`Open the match for ${name || 'this LUT'}? It replaces the frames and points in the panel now.`)) return
-    const s = JSON.parse(node.readText(node.join(dir, 'match.json'))) as Session
+    const s = JSON.parse(await files.readText(files.join(dir, 'match.json'))) as Session
     await this.loadSession(s, dir)
     // Undo can't step back across frames.
     this.undoStack = []
@@ -2375,9 +2399,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
   }
 
   private async restore(): Promise<void> {
-    if (!node.hasNode || !node.exists(this.sessionPath())) return
+    if (!files.available || !(await files.exists(this.sessionPath()))) return
     try {
-      const s = JSON.parse(node.readText(this.sessionPath())) as Session
+      const s = JSON.parse(await files.readText(this.sessionPath())) as Session
       if (s.version !== 1) return
       await this.loadSession(s, null)
       if (this.pairs.length) log(`Restored ${this.pairs.length} point pair(s) from the last session.`)
@@ -2407,8 +2431,8 @@ Captured in ${setupName(colour)} colour management` : ''}`
       for (const role of ROLES) {
         const f = s.frames?.[role]
         if (!f) continue
-        const p = dir && !node.isAbsolute(f.path) ? node.join(dir, f.path) : f.path
-        if (node.exists(p)) await this.loadImage(role, node.readDataUrl(p), f.label, p, f.colour ?? null, f.clip ?? null)
+        const p = dir && !files.isAbsolute(f.path) ? files.join(dir, f.path) : f.path
+        if (await files.exists(p)) await this.loadImage(role, await files.readDataUrl(p), f.label, p, f.colour ?? null, f.clip ?? null)
       }
     } finally {
       this.restoring = false

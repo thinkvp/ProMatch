@@ -119,7 +119,7 @@ bool fileExists(const std::wstring& path);
 
 // ProMatch's data folder + <rel>: %APPDATA%\ProMatch\<rel> on Windows,
 // ~/Library/Application Support/ProMatch/<rel> on macOS (the panel's
-// node.ts dataDir uses the same).
+// files.ts dataDir uses the same).
 std::wstring dataPath(const std::wstring& rel);
 
 // Where the panel saves this project's LUTs: the folder named in

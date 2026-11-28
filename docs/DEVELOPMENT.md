@@ -21,6 +21,11 @@ then **Window ▸ Extensions ▸ ProMatch**. DevTools: <http://localhost:8094> w
 **Ctrl+Shift+D** (**⌘⇧D** on a Mac) shows the Developer section (API spikes); the setting is
 remembered.
 
+## The UXP build
+
+`npm run build:uxp` builds the UXP plugin into `dist-uxp/`, for UXP Developer Tools. See
+[UXP.md](UXP.md) for how it works, how to load it and what it can't do yet.
+
 ## Trying it without Premiere
 
 ```bash

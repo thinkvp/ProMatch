@@ -2,18 +2,20 @@
  * Lazy OpenCV.js (11 MB): loaded the first time Auto runs, never at panel
  * start. Inside CEP it is `require`d through Node — a <script> tag would not
  * work there, because --mixed-context defines `module`, so the UMD build
- * would export to module.exports instead of window.cv. In a plain browser it
- * comes in as a script tag.
+ * would export to module.exports instead of window.cv. In a plain browser and
+ * in the UXP build's WebView it comes in as a script tag.
  */
 import { type FaceModels, loadFaceModels } from '../core/faces.ts'
 import { readyCv } from '../core/features.ts'
+import { call, inUxp } from './bridge.ts'
+import { fromBase64 } from './files.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let loading: Promise<any> | null = null
 let faces: Promise<FaceModels> | null = null
 
 function vendorUrl(file = 'opencv.js'): URL {
-  return new URL(`vendor/${file}`, window.location.href)
+  return new URL(`vendor/${file}`, document.baseURI)
 }
 
 /** A vendor/ file's bytes: through Node inside CEP, fetched in a plain browser. */
@@ -23,9 +25,15 @@ async function vendorBytes(file: string): Promise<Uint8Array> {
   if (typeof req === 'function' && url.protocol === 'file:') {
     return new Uint8Array(req('fs').readFileSync(decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1')))
   }
-  const res = await fetch(url.href)
-  if (!res.ok) throw new Error(`Could not load vendor/${file}`)
-  return new Uint8Array(await res.arrayBuffer())
+  try {
+    const res = await fetch(url.href)
+    if (!res.ok) throw new Error(`Could not load vendor/${file}`)
+    return new Uint8Array(await res.arrayBuffer())
+  } catch (e) {
+    // UXP WebView: if it can't fetch its own plugin:/ files, the plugin reads them.
+    if (!inUxp) throw e
+    return fromBase64(await call<string>('fs', 'readPluginBase64', [`vendor/${file}`]))
+  }
 }
 
 /** The face models (faces.ts, 1.5 MB), loaded into OpenCV the first time Auto runs. */

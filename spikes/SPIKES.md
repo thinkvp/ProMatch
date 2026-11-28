@@ -373,6 +373,18 @@ Options for Apply under UXP:
 port plan as "WebView UI + UXP host + Apply by option 1 or 2". Re-run U4 on each new Premiere
 release.
 
+### UXP build, first run (Premiere 26.3.2, 2026-11-28)
+
+The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
+- **U2b answered: OpenCV runs in the WebView.** Auto, with the face models, found 22 pairs.
+  OpenCV doesn't need to load in UXP's own runtime.
+- **U4: actions have to be built inside the lock.** The Match ID error ("The script object is no
+  longer valid") also happens with `createSetValueAction` on Amount when the action is made before
+  `lockedAccess` / `executeTransaction`. Made inside them, Amount sets and restores. The LUT
+  parameter is still off limits.
+- **The UXP capture is pixel-identical to the CEP capture** of the same playhead, including the
+  hidden tracks and ProMatch off.
+
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 
 Scored with `scripts/eval-real.ts` on the two saved test cases (7 and 11 hand-placed points, same

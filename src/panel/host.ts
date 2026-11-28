@@ -1,13 +1,19 @@
 /**
- * Typed bridge to jsx/host.jsx (same transport as Interviewed: the argument
- * is JSON-stringified twice so it arrives as a safe JS string literal).
+ * Typed bridge to whatever drives Premiere:
+ *   - CEP: jsx/host.jsx through evalScript (same transport as Interviewed: the
+ *     argument is JSON-stringified twice so it arrives as a safe JS string
+ *     literal);
+ *   - UXP: the plugin around this page's WebView (bridge.ts), which does the
+ *     same jobs with Premiere's UXP API (src/uxp/premiere.ts). Same function
+ *     names (PM_*), arguments and replies.
  *
- * Outside CEP (the panel opened in a plain browser for UI work) there is no
- * CSInterface; `available` is false and every call rejects with a clear
- * message instead of hanging.
+ * Outside both (the panel opened in a plain browser for UI work)
+ * `available` is false and every call rejects with a clear message instead
+ * of hanging.
  */
 
 import type { ClipGeometry, ColourSetup } from '../core/calibrate.ts'
+import * as bridge from './bridge.ts'
 
 interface CSInterfaceLike {
   evalScript(script: string, callback: (result: string) => void): void
@@ -92,7 +98,10 @@ export interface LutSpike {
 const inCep = typeof (window as unknown as { __adobe_cep__?: unknown }).__adobe_cep__ !== 'undefined'
 const cs: CSInterfaceLike | null = inCep && typeof CSInterface === 'function' ? new CSInterface() : null
 
-export const available = cs !== null
+/** Which build this is running in: 'cep', 'uxp', or null in a plain browser. */
+export const platform: 'cep' | 'uxp' | null = bridge.inUxp ? 'uxp' : cs ? 'cep' : null
+
+export const available = platform !== null
 
 function evalRaw(script: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -104,7 +113,9 @@ function evalRaw(script: string): Promise<string> {
   })
 }
 
+/** No time limit: an export or an Apply on a big project can take a while. */
 async function call<T>(fn: string, arg?: unknown): Promise<T> {
+  if (platform === 'uxp') return bridge.call<T>('host', fn, arg, 0)
   const script = arg === undefined ? `${fn}()` : `${fn}(${JSON.stringify(JSON.stringify(arg))})`
   const raw = await evalRaw(script)
   if (raw === 'EvalScript error.' || raw === undefined) {
@@ -122,6 +133,8 @@ async function call<T>(fn: string, arg?: unknown): Promise<T> {
 
 /** Load sentinel: if PM_ping is missing, host.jsx did not parse; try once to re-evaluate it. */
 export async function connect(): Promise<{ app: string; version: string; sequence: string | null }> {
+  // The plugin answers PM_ping once its side of the bridge is up.
+  if (platform === 'uxp') return bridge.call('host', 'PM_ping', undefined, 5000)
   if (!cs) throw new Error('Not running inside Premiere Pro.')
   const has = await evalRaw('typeof PM_ping')
   if (has !== 'function' && typeof SystemPath !== 'undefined') {
@@ -139,6 +152,7 @@ export async function connect(): Promise<{ app: string; version: string; sequenc
  * the file's own load error with its line.
  */
 export async function diagnose(): Promise<string> {
+  if (platform === 'uxp') return 'UXP build: the plugin did not answer PM_ping (open UXP Developer Tools > Debug for its console)'
   if (!cs) return 'not in CEP'
   const ext = typeof SystemPath !== 'undefined' ? cs.getSystemPath(SystemPath.EXTENSION).replace(/\\/g, '/') : '?'
   const jsx = `${ext}/jsx/host.jsx`
@@ -214,6 +228,11 @@ export const refreshEffectControls = () => call<number>('PM_refreshEffectControl
 
 /** Open this panel, or bring it forward if it is open behind another. */
 export function bringToFront(): void {
+  if (platform === 'uxp') {
+    void bridge.call('shell', 'showPanel').catch(() => {})
+    window.focus()
+    return
+  }
   try {
     ;(cs as unknown as { requestOpenExtension(id: string, params: string): void } | null)?.requestOpenExtension('com.promatch.panel.main', '')
   } catch {
@@ -224,6 +243,10 @@ export function bringToFront(): void {
 
 /** Open a web page in the user's browser (a new window outside CEP). */
 export function openExternal(url: string): void {
+  if (platform === 'uxp') {
+    void bridge.call('shell', 'openExternal', [url]).catch(() => window.open(url, '_blank'))
+    return
+  }
   const open = (cs as unknown as { openURLInDefaultBrowser?(url: string): void } | null)?.openURLInDefaultBrowser
   if (open) open.call(cs, url)
   else window.open(url, '_blank')
@@ -231,6 +254,7 @@ export function openExternal(url: string): void {
 
 /** Close this panel (the helper reopens it, see app.ts watchEditRequests). */
 export function closeSelf(): void {
+  if (platform === 'uxp') return
   ;(cs as unknown as { closeExtension(): void } | null)?.closeExtension()
 }
 

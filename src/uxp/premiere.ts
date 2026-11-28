@@ -1,0 +1,499 @@
+/**
+ * The UXP build's counterpart of jsx/host.jsx: the same PM_* jobs, names,
+ * arguments and replies (src/panel/host.ts types them), done with Premiere's
+ * UXP API (require('premierepro'), Premiere 25.6+).
+ *
+ * What UXP can't do yet is said plainly by the call rather than faked:
+ *   - storing the LUT in the ProMatch effect (PM_applyMatch): UXP rejects the
+ *     effect's arbitrary-data parameter ("Illegal Parameter type"), and
+ *     reading it crashed Premiere (spikes/SPIKES.md U4). Never touch the
+ *     effect's LUT parameter here, not even to read it;
+ *   - so calibration (the test pattern goes through that parameter too):
+ *     PM_clipGeometry and PM_captureFrame `pattern`;
+ *   - fitting the whole clip into the frame for a capture (QE's Scale to
+ *     Frame Size has no UXP getter): captures show the clip as framed.
+ *
+ * Script objects can go stale across awaits (U4: "The script object is no
+ * longer valid"), so actions are built from a fresh component chain in one
+ * synchronous run, straight before their transaction (setParams).
+ */
+import { fileOps } from './files.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+declare const require: (id: string) => any
+
+const ppro = require('premierepro')
+const uxp = require('uxp')
+
+const EFFECT_MATCH = 'PRMT ProMatch'
+const COLOR_MODE_MATCH = 'AE.ADBE CompoundComponent'
+const MAC = (() => {
+  try {
+    return String(require('os').platform()) === 'darwin'
+  } catch {
+    return false
+  }
+})()
+
+export class Unsupported extends Error {}
+
+// --------------------------------------------------------------- basics
+
+async function context(): Promise<{ project: any; seq: any }> {
+  const project = await ppro.Project.getActiveProject()
+  if (!project) throw new Error('No project is open.')
+  const seq = await project.getActiveSequence()
+  if (!seq) throw new Error('No active sequence. Open the sequence with your interview in the Timeline.')
+  return { project, seq }
+}
+
+const ticksOf = (t: any): number => (typeof t?.ticksNumber === 'number' ? t.ticksNumber : Number(t?.ticks))
+const tickTime = (ticks: number): any => ppro.TickTime.createWithTicks(String(Math.round(ticks)))
+
+/** A parameter value as a plain value: getValueAtTime may wrap it as { value }. */
+function plain(v: any): any {
+  return v && typeof v === 'object' && 'value' in v ? v.value : v
+}
+
+/**
+ * One undoable step. The actions are built by `build` inside the project
+ * lock and the transaction, as Adobe's samples do: a set-value action
+ * created outside them failed with "The script object is no longer valid"
+ * (26.3.2; appending a component worked either way).
+ */
+function transact(project: any, label: string, build: () => any[]): boolean {
+  let ok = false
+  let error: unknown = null
+  project.lockedAccess(() => {
+    ok = project.executeTransaction((compound: any) => {
+      try {
+        for (const a of build()) compound.addAction(a)
+      } catch (e) {
+        error = e
+      }
+    }, label)
+  })
+  if (error) throw error
+  return ok
+}
+
+interface Clip {
+  item: any
+  /** 0-based video track. */
+  track: number
+  name: string
+}
+
+/** The clip on `track` under sequence time `pos` (ticks), else null. */
+async function clipAt(track: any, pos: number, t: number): Promise<Clip | null> {
+  const items: any[] = track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) ?? []
+  for (const item of items) {
+    const start = ticksOf(await item.getStartTime())
+    const end = ticksOf(await item.getEndTime())
+    if (start <= pos && pos < end) return { item, track: t, name: String(await item.getName()) }
+  }
+  return null
+}
+
+/**
+ * Video tracks by index, fetched afresh on every use: a track object kept
+ * across other awaits fails with "The script object is no longer valid"
+ * (tested 26.3.2, capturing a clip with a track above it).
+ */
+interface Tracks {
+  count: number
+  get(t: number): Promise<any>
+}
+
+async function videoTracks(seq: any): Promise<Tracks> {
+  return { count: await seq.getVideoTrackCount(), get: (t: number) => seq.getVideoTrack(t) }
+}
+
+/** The clip on track `t` under `pos`, looked up again (for the same reason). */
+async function refind(tracks: Tracks, c: Clip, pos: number): Promise<any> {
+  const again = await clipAt(await tracks.get(c.track), pos, c.track)
+  if (!again) throw new Error(`${c.name} is no longer under the playhead.`)
+  return again.item
+}
+
+/** Topmost visible video clip under the playhead (what the frame shows). */
+async function topClip(tracks: Tracks, pos: number): Promise<Clip | null> {
+  for (let t = tracks.count - 1; t >= 0; t--) {
+    if (await (await tracks.get(t)).isMuted()) continue
+    const c = await clipAt(await tracks.get(t), pos, t)
+    if (c) return c
+  }
+  return null
+}
+
+/** The camera a capture is of: the topmost selected clip under the playhead, even on a hidden track, else the topmost visible one. */
+async function cameraClip(tracks: Tracks, pos: number): Promise<Clip | null> {
+  for (let t = tracks.count - 1; t >= 0; t--) {
+    const c = await clipAt(await tracks.get(t), pos, t)
+    if (c && (await c.item.getIsSelected())) return c
+  }
+  return topClip(tracks, pos)
+}
+
+async function selectedVideo(tracks: Tracks): Promise<Clip[]> {
+  const out: Clip[] = []
+  for (let t = 0; t < tracks.count; t++) {
+    const items: any[] = (await tracks.get(t)).getTrackItems(ppro.Constants.TrackItemType.CLIP, false) ?? []
+    for (const item of items) {
+      if (await item.getIsSelected()) out.push({ item, track: t, name: String(await item.getName()) })
+    }
+  }
+  return out
+}
+
+interface ComponentInfo {
+  index: number
+  matchName: string
+  displayName: string
+}
+
+async function components(item: any): Promise<ComponentInfo[]> {
+  const chain = await item.getComponentChain()
+  const out: ComponentInfo[] = []
+  const n = chain.getComponentCount()
+  for (let i = 0; i < n; i++) {
+    const c = chain.getComponentAtIndex(i)
+    out.push({ index: i, matchName: String(await c.getMatchName()), displayName: String(await c.getDisplayName()) })
+  }
+  return out
+}
+
+function effectNames(comps: ComponentInfo[]): string[] {
+  return comps
+    .filter((c) => c.matchName !== 'AE.ADBE Opacity' && c.matchName !== 'AE.ADBE Motion' && c.matchName !== COLOR_MODE_MATCH && !c.matchName.includes(EFFECT_MATCH))
+    .map((c) => c.displayName)
+}
+
+/** Clip time for sequence time `pos`: what a clip's parameters are keyed in. */
+async function clipTime(item: any, pos: number): Promise<number> {
+  return pos - ticksOf(await item.getStartTime()) + ticksOf(await item.getInPoint())
+}
+
+function paramIndex(comp: any, name: string): number {
+  const n = comp.getParamCount()
+  for (let p = 0; p < n; p++) if (String(comp.getParam(p).displayName) === name) return p
+  return -1
+}
+
+/**
+ * Set parameters on `item` in one undoable step: [component index, param
+ * index, value]. Built from a fresh chain with no await in between.
+ */
+async function setParams(project: any, item: any, label: string, values: Array<[number, number, number | boolean]>): Promise<boolean> {
+  if (!values.length) return true
+  const chain = await item.getComponentChain()
+  return transact(project, label, () =>
+    values.map(([ci, pi, v]) => {
+      const param = chain.getComponentAtIndex(ci).getParam(pi)
+      return param.createSetValueAction(param.createKeyframe(v), true)
+    }),
+  )
+}
+
+/**
+ * Lumetri vignette amount when one is switched on, else null. In Lumetri's
+ * parameters the Vignette section is a "Vignette" heading, then "Active",
+ * then "Amount". Only those two are read: other Lumetri parameters hold
+ * arbitrary data, which UXP may not survive reading (U4).
+ */
+async function vignette(item: any, comps: ComponentInfo[], at: number): Promise<number | null> {
+  const chain = await item.getComponentChain()
+  for (const info of comps) {
+    if (!info.matchName.includes('Lumetri')) continue
+    const comp = chain.getComponentAtIndex(info.index)
+    let inSection = false
+    let active = true
+    for (let p = 0; p < comp.getParamCount(); p++) {
+      const param = comp.getParam(p)
+      const name = String(param.displayName)
+      if (name === 'Vignette') {
+        inSection = true
+        continue
+      }
+      if (!inSection) continue
+      if (name === 'Active') active = String(plain(await param.getValueAtTime(tickTime(at)))) === 'true'
+      if (name === 'Amount') {
+        const amount = Number(plain(await param.getValueAtTime(tickTime(at))))
+        return active && Math.abs(amount) > 0.01 ? amount : null
+      }
+    }
+  }
+  return null
+}
+
+async function clipInfo(c: Clip, pos: number): Promise<Record<string, unknown>> {
+  let multicam = false
+  try {
+    const pi = await c.item.getProjectItem()
+    const clipItem = ppro.ClipProjectItem.cast(pi)
+    multicam = !!(clipItem && (await clipItem.isMulticamClip()))
+  } catch {
+    // Not a clip project item.
+  }
+  let comps: ComponentInfo[] = []
+  try {
+    comps = await components(c.item)
+  } catch {
+    // No effects to report.
+  }
+  let vig: number | null = null
+  try {
+    vig = await vignette(c.item, comps, await clipTime(c.item, pos))
+  } catch {
+    vig = null
+  }
+  return {
+    name: c.name,
+    track: c.track + 1,
+    multicam,
+    effects: effectNames(comps),
+    // UXP has no media colour space getter yet (CEP: projectItem.getColorSpace()).
+    media: null,
+    vignette: vig,
+    colorMode: comps.some((x) => x.matchName === COLOR_MODE_MATCH),
+  }
+}
+
+/** HH:MM:SS:FF for a label; seconds when the frame rate can't be read. */
+async function timecode(seq: any, time: any): Promise<string> {
+  const secs = Number(time.seconds) || ticksOf(time) / 254016000000
+  let fps = 0
+  try {
+    const fr = (await seq.getSettings()).getVideoFrameRate()
+    fps = Number(fr?.value) || (Number(fr?.ticksPerFrame) ? 254016000000 / Number(fr.ticksPerFrame) : 0)
+  } catch {
+    fps = 0
+  }
+  const pad = (n: number) => String(Math.floor(n)).padStart(2, '0')
+  if (!(fps > 0)) return `${pad(secs / 3600)}:${pad((secs % 3600) / 60)}:${pad(secs % 60)}.${String(Math.round((secs % 1) * 100)).padStart(2, '0')}`
+  // Non-drop-frame, as Premiere shows it: whole frames counted at the
+  // nominal rate (flooring seconds × fps came out a frame early: 2:16:10 for 2:16:11).
+  const nominal = Math.round(fps)
+  const frames = Math.round(secs * fps)
+  const s = Math.floor(frames / nominal)
+  return `${pad(s / 3600)}:${pad((s % 3600) / 60)}:${pad(s % 60)}:${pad(frames % nominal)}`
+}
+
+async function exportFrame(seq: any, time: any, base: string, width: number, height: number): Promise<string> {
+  // Name and folder apart, the folder with the platform's separators and a
+  // trailing one: with forward slashes on Windows it wrote nothing (U1).
+  const i = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'))
+  const name = `${base.slice(i + 1)}.png`
+  const dir = base.slice(0, i)
+  const folder = MAC ? `${dir.replace(/\\/g, '/')}/` : `${dir.replace(/\//g, '\\')}\\`
+  await ppro.Exporter.exportSequenceFrame(seq, time, name, folder, width, height)
+  return `${base}.png`
+}
+
+/** Premiere may write the frame after the export returns, and its return value can't be trusted (U1). */
+async function waitForFile(p: string, ms: number): Promise<boolean> {
+  const t0 = Date.now()
+  let last = -1
+  while (Date.now() - t0 < ms) {
+    const s = (await fileOps.stat(p)) as { size: number } | null
+    if (s && s.size > 0 && s.size === last) return true
+    last = s ? s.size : -1
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  return false
+}
+
+// ---------------------------------------------------------- entry points
+
+export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
+  async PM_ping() {
+    const project = await ppro.Project.getActiveProject().catch(() => null)
+    const seq = project ? await project.getActiveSequence().catch(() => null) : null
+    return {
+      app: 'Premiere Pro',
+      version: String(uxp.host?.version ?? ''),
+      hasActiveSequence: !!seq,
+      sequence: seq ? String(seq.name) : null,
+    }
+  },
+
+  async PM_projectInfo() {
+    const project = await ppro.Project.getActiveProject().catch(() => null)
+    if (!project) return { name: null, path: null }
+    return { name: String(project.name), path: project.path ? String(project.path) : null }
+  },
+
+  /**
+   * As host.jsx PM_captureFrame: with `raw`, the camera alone, the tracks
+   * above it hidden, its own track shown and its ProMatch Amounts at 0 for
+   * the export, all put back after it.
+   */
+  async PM_captureFrame(a: { path: string; raw?: boolean; pattern?: number }) {
+    if (a.pattern) throw new Unsupported('Calibration is not in the UXP build yet.')
+    const { project, seq } = await context()
+    const time = await seq.getPlayerPosition()
+    const pos = ticksOf(time)
+    const size = await seq.getFrameSize()
+    const width = Math.round(Number(size.width))
+    const height = Math.round(Number(size.height))
+    const tracks = await videoTracks(seq)
+    const pick = a.raw ? await cameraClip(tracks, pos) : await topClip(tracks, pos)
+    const info: Record<string, any> = {
+      timecode: await timecode(seq, time),
+      sequence: String(seq.name),
+      width,
+      height,
+      clip: pick ? await clipInfo(pick, pos) : null,
+    }
+    if (!a.raw || !pick) {
+      await exportFrame(seq, time, a.path, width, height)
+      return info
+    }
+
+    const changed: Array<{ track: number; muted: boolean; n: number }> = []
+    const restore: Array<[number, number, number]> = []
+    let keyed = 0
+    try {
+      for (let t = pick.track + 1; t < tracks.count; t++) {
+        if (!(await (await tracks.get(t)).isMuted()) && (await clipAt(await tracks.get(t), pos, t))) {
+          await (await tracks.get(t)).setMute(true)
+          changed.push({ track: t, muted: false, n: t + 1 })
+        }
+      }
+      if (await (await tracks.get(pick.track)).isMuted()) {
+        await (await tracks.get(pick.track)).setMute(false)
+        changed.push({ track: pick.track, muted: true, n: pick.track + 1 })
+      }
+      // ProMatch's Amount to 0 (its LUT parameter is never touched).
+      const item = await refind(tracks, pick, pos)
+      const at = await clipTime(item, pos)
+      const chain = await item.getComponentChain()
+      for (let k = 0; k < chain.getComponentCount(); k++) {
+        const comp = chain.getComponentAtIndex(k)
+        if (!String(await comp.getMatchName()).includes(EFFECT_MATCH)) continue
+        const pi = paramIndex(comp, 'Amount')
+        if (pi < 0) continue
+        const amount = comp.getParam(pi)
+        // Keyframed: setting it would touch the keyframes, so it stays on.
+        if (amount.isTimeVarying()) {
+          keyed++
+          continue
+        }
+        const v = Number(plain(await amount.getValueAtTime(tickTime(at))))
+        if (v) restore.push([k, pi, v])
+      }
+      await setParams(project, await refind(tracks, pick, pos), 'ProMatch: capture without the match', restore.map(([k, pi]) => [k, pi, 0]))
+      const file = await exportFrame(seq, time, a.path, width, height)
+      // Put things back only once the frame is on disk.
+      await waitForFile(file, 15000)
+    } finally {
+      try {
+        if (restore.length) await setParams(project, await refind(tracks, pick, pos), 'ProMatch: restore the match', restore)
+      } catch {
+        // Reported by the Amount still being 0; nothing better to do here.
+      }
+      for (let j = changed.length - 1; j >= 0; j--) {
+        try {
+          await (await tracks.get(changed[j].track)).setMute(changed[j].muted)
+        } catch {
+          // Leave it; the panel's Log says which tracks were touched.
+        }
+      }
+    }
+    const clip = info.clip
+    clip.hidden = changed.filter((c) => !c.muted).map((c) => c.n)
+    clip.shown = changed.length > 0 && changed[changed.length - 1].muted
+    clip.bypassed = restore.length
+    if (keyed) clip.keyedMatch = keyed
+    clip.raw = true
+    return info
+  },
+
+  async PM_selection() {
+    const { seq } = await context()
+    const out = []
+    for (const c of await selectedVideo(await videoTracks(seq))) {
+      const comps = await components(c.item)
+      out.push({ name: c.name, track: c.track + 1, hasLumetri: comps.some((x) => x.matchName.includes('Lumetri')) })
+    }
+    return out
+  },
+
+  async PM_addLumetri() {
+    const { project, seq } = await context()
+    const sel = await selectedVideo(await videoTracks(seq))
+    if (!sel.length) throw new Error("Select the target camera's clip(s) in the Timeline first.")
+    const names: string[] = await ppro.VideoFilterFactory.getMatchNames()
+    const lumetri = names.find((n) => n === 'AE.ADBE Lumetri') ?? names.find((n) => /Lumetri/.test(n))
+    if (!lumetri) throw new Error('Lumetri Color is not among Premiere\'s video effects.')
+    let added = 0
+    const failed: string[] = []
+    for (const c of sel) {
+      try {
+        const comp = await ppro.VideoFilterFactory.createComponent(lumetri)
+        const chain = await c.item.getComponentChain()
+        if (transact(project, 'ProMatch: add Lumetri Color', () => [chain.createAppendComponentAction(comp)])) added++
+        else failed.push(c.name)
+      } catch {
+        failed.push(c.name)
+      }
+    }
+    return { added, failed }
+  },
+
+  async PM_applyMatch() {
+    throw new Unsupported("The UXP build can't store the LUT in the ProMatch effect yet: Premiere's UXP API rejects that parameter.")
+  },
+
+  async PM_refreshEffectControls() {
+    return 0
+  },
+
+  async PM_sequenceColour() {
+    const { seq } = await context()
+    let linear = false
+    try {
+      linear = !!(await (await seq.getSettings()).getCompositeInLinearColor())
+    } catch {
+      linear = false
+    }
+    // UXP doesn't expose the working colour space yet: report Rec.709, which
+    // is what the UXP build applies for (it has no calibration).
+    return {
+      sequence: String(seq.name),
+      working: { name: 'Rec. 709', isSceneReferred: false, primaries: 1, transfer: 1, matrix: 0 },
+      autoToneMap: false,
+      gamutCompression: false,
+      linearComposite: linear,
+    }
+  },
+
+  /** No preference API in UXP: the panel falls back to Premiere's prefs file. */
+  async PM_displayColourManagement() {
+    return null
+  },
+
+  async PM_clipGeometry() {
+    throw new Unsupported('Calibration is not in the UXP build yet.')
+  },
+
+  /** Developer dump: components and parameter names, no values (reading some parameter types crashes Premiere). */
+  async PM_dumpEffects() {
+    const { seq } = await context()
+    const sel = await selectedVideo(await videoTracks(seq))
+    if (!sel.length) throw new Error('Select one video clip first.')
+    const chain = await sel[0].item.getComponentChain()
+    const comps = []
+    for (let i = 0; i < chain.getComponentCount(); i++) {
+      const c = chain.getComponentAtIndex(i)
+      const props = []
+      for (let p = 0; p < c.getParamCount(); p++) props.push({ index: p, name: String(c.getParam(p).displayName), type: 'unread', value: '' })
+      comps.push({ index: i, name: String(await c.getDisplayName()), matchName: String(await c.getMatchName()), props })
+    }
+    return { clip: sel[0].name, components: comps }
+  },
+
+  async PM_trySetLut() {
+    throw new Unsupported('The set-LUT spike is CEP only.')
+  },
+}

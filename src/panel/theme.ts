@@ -2,8 +2,11 @@
  * Follow Premiere's UI brightness (Preferences ▸ Appearance). CEP reports the
  * panel background colour; the other surface tokens in css/panel.css are
  * derived from it so cards, fields and lines keep their contrast at any
- * brightness. Outside CEP the stylesheet's dark defaults stand.
+ * brightness. The UXP plugin sends the same colour over the bridge. Outside
+ * both the stylesheet's dark defaults stand.
  */
+import { inUxp, on } from './bridge.ts'
+
 type Rgb = [number, number, number]
 
 interface SkinInfo {
@@ -59,6 +62,13 @@ function readSkin(cs: CSInterfaceLike): void {
 }
 
 export function syncWithHost(): void {
+  if (inUxp) {
+    // The plugin reads Premiere's panel colour and sends it (src/uxp/main.ts).
+    on('theme', (bg) => {
+      if (Array.isArray(bg) && bg.length === 3) applyTheme(bg as Rgb)
+    })
+    return
+  }
   const inCep = typeof (window as unknown as { __adobe_cep__?: unknown }).__adobe_cep__ !== 'undefined'
   if (!inCep || typeof CSInterface !== 'function') return
   const cs = new CSInterface()
