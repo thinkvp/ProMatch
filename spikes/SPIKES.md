@@ -390,6 +390,12 @@ The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
   change. Writing the LUT parameter during `UPDATE_PARAMS_UI` returns no error, but Premiere keeps
   the old value (read back through ExtendScript: still the earlier match 9294909). So Apply works
   from UXP, but the project doesn't carry the LUT yet (docs/UXP.md lists the options).
+- **L2: sequence data (builds 16–18).** Premiere saves an AE effect's sequence data with the
+  project and calls nothing when saving (no FLATTEN or GET_FLATTENED, even with
+  NEEDS_FLATTENING set). It saves only a handle the effect hands over in `out_data`; in-place
+  writes reached the instance but not the file. On reopen, `SEQUENCE_RESETUP` with the data comes
+  only when Effect Controls first shows the clip; render clones never get it. The effect restores
+  a missing link file from it (tested with the link files moved away).
 
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 

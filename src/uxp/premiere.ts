@@ -597,8 +597,28 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     return { missingEffect: false, link, clips, failed }
   },
 
+  /**
+   * Deselect and reselect the selected clips, as host.jsx does: Premiere then
+   * sends the effect UPDATE_PARAMS_UI, where it relabels its LUT button and
+   * keeps the linked LUT in its sequence data (native ProMatch.cpp
+   * StoreLinkInSequence), which is how the project carries the LUT.
+   */
   async PM_refreshEffectControls() {
-    return 0
+    const { seq } = await context()
+    const items: any[] = ((await (await seq.getSelection()).getTrackItems()) ?? []).slice()
+    if (!items.length) return 0
+    await seq.clearSelection()
+    await new Promise((r) => setTimeout(r, 150))
+    // The selection getSelection gives is live (clearing empties it), so build
+    // a new one; createEmptySelection's selection is valid only inside its
+    // callback, synchronously (Adobe's reference).
+    let set = false
+    ppro.TrackItemSelection.createEmptySelection((again: any) => {
+      for (const it of items) again.addItem(it, true)
+      set = !!seq.setSelection(again)
+    })
+    if (!set) throw new Error('Premiere did not take the selection back; select the clips again.')
+    return items.length
   },
 
   async PM_sequenceColour() {

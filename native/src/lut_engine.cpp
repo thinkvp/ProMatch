@@ -618,6 +618,32 @@ std::string linkedText(long link) {
     return text;
 }
 
+bool writeLinkedText(long link, const std::string& text) {
+    if (link <= 0 || text.empty()) return false;
+    const std::wstring dir = dataPath(L"links");
+#ifdef _WIN32
+    CreateDirectoryW(dataPath(L"").substr(0, dataPath(L"").size() - 1).c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring path = dir + L"\\" + std::to_wstring(link) + L".pmlut";
+    const std::wstring tmp = path + L".tmp";
+#else
+    mkdir(toUtf8(dataPath(L"")).c_str(), 0755);
+    mkdir(toUtf8(dir).c_str(), 0755);
+    const std::wstring path = dir + L"/" + std::to_wstring(link) + L".pmlut";
+    const std::wstring tmp = path + L".tmp";
+#endif
+    FILE* f = openFile(tmp, "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    std::fclose(f);
+    if (!ok) return false;
+#ifdef _WIN32
+    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(toUtf8(tmp).c_str(), toUtf8(path).c_str()) == 0;
+#endif
+}
+
 std::shared_ptr<const Lut3D> linkedLut(long link, std::string* error) {
     const std::string text = linkedText(link);
     if (text.empty()) {

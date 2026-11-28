@@ -120,6 +120,10 @@ std::shared_ptr<const Lut3D> embeddedLut(const void* bytes, size_t len, std::str
 // (nullptr for none or malformed, then `error` says why).
 std::string linkedText(long link);
 std::shared_ptr<const Lut3D> linkedLut(long link, std::string* error = nullptr);
+// Build 16+: write <data>/links/<link>.pmlut (via a temp file), for an effect
+// that carries the text in its sequence data and opens on a computer without
+// the file. False if it couldn't.
+bool writeLinkedText(long link, const std::string& text);
 
 // Paths are wide strings: UTF-16 on Windows, UTF-32 on macOS (wchar_t is
 // 32-bit there). These convert to and from UTF-8, and open such a path.

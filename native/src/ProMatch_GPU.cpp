@@ -250,7 +250,9 @@ public:
         }
         const PrTime t = inRenderParams->inClipTime;
         const float amount = Float(GetParam(PM_PARAM_AMOUNT, t)) / 100.f;
-        if (!mLutRead) ReadLut(t);
+        // A link whose file was missing may have been restored since (from
+        // the project's sequence data, native SequenceResetup): look again.
+        if (!mLutRead || (mLink > 0 && std::strcmp(mSource, "linked") != 0 && !pm::linkedText(mLink).empty())) ReadLut(t);
 
         void* srcData = nullptr;
         void* dstData = nullptr;

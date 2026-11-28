@@ -2046,15 +2046,16 @@ Captured in ${setupName(colour)} colour management` : ''}`
   }
 
   /**
-   * UXP build: the effect renders the link file, and copies it into its own
-   * LUT parameter when Premiere tells it Link changed (native ProMatch.cpp
-   * UserChangedParam), which is what makes the project carry the LUT. Say
-   * which happened, from the effect's log.
+   * UXP build: the effect renders the link file, and keeps it in its sequence
+   * data when Effect Controls shows the clip (refreshEffectControls reselects
+   * them after Apply; native ProMatch.cpp StoreLinkInSequence). Premiere
+   * saves that with the project, so it carries the LUT. Say which happened,
+   * from the effect's log.
    */
   private async checkLinkCopied(link: number): Promise<void> {
     const logFile = files.join(files.dataDir(), 'effect.log')
-    const copied = new RegExp(`Link ${link}: copied into the LUT parameter`)
-    for (let i = 0; i < 6; i++) {
+    const copied = new RegExp(`Link ${link}: (copied into the LUT parameter|kept in the effect's sequence data)`)
+    for (let i = 0; i < 8; i++) {
       await new Promise((res) => setTimeout(res, 500))
       try {
         if (copied.test((await files.readText(logFile)).slice(-20000))) {
@@ -2065,7 +2066,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
         // No log yet.
       }
     }
-    log(`Link ${link}: the effect renders the LUT from ProMatch's data folder (links) but hasn't stored it in itself, so on another computer the clips need that folder.`, 'warn')
+    log(`Link ${link}: the effect renders the LUT from ProMatch's data folder (links) but hasn't stored it in itself yet. Select the clip once so Effect Controls shows it (the project then carries the LUT), or on another computer the clips need that folder.`, 'warn')
   }
 
   private showLumetriSteps(p: string, withProject: boolean, intro: string): void {

@@ -486,6 +486,121 @@ static PF_Err CopyLinkIn(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
     return err;
 }
 
+// ----------------------------------------------------- sequence data
+// Build 16+: the effect carries its linked LUT in its sequence data, which
+// Premiere saves with the project, so a project opened on a computer without
+// the link file still renders it: SEQUENCE_RESETUP writes the file back.
+// Flat bytes (build 17 declares them as needing flattening anyway, so
+// Premiere goes through the flatten calls), "PMSQ1 <link>\n<text>", so no flattening is needed. Written
+// only by UI selectors (render clones get no sequence data), on
+// UPDATE_PARAMS_UI: Effect Controls showing the clip, which the panel
+// triggers after Apply by reselecting the clips.
+
+static const char kSeqMagic[] = "PMSQ1 ";
+
+static PF_Handle NewSeq(PF_InData* in_data, long link, const std::string& text) {
+    const std::string head = kSeqMagic + std::to_string(link) + "\n";
+    PF_Handle h = PF_NEW_HANDLE(head.size() + text.size());
+    if (!h) return nullptr;
+    char* p = static_cast<char*>(PF_LOCK_HANDLE(h));
+    if (p) {
+        std::memcpy(p, head.data(), head.size());
+        if (!text.empty()) std::memcpy(p + head.size(), text.data(), text.size());
+    }
+    PF_UNLOCK_HANDLE(h);
+    return h;
+}
+
+// The link and text in sequence data; false if it isn't ours.
+static bool ReadSeq(PF_InData* in_data, PF_Handle h, long& link, std::string* text) {
+    link = 0;
+    if (!h) return false;
+    const size_t len = size_t(PF_GET_HANDLE_SIZE(h));
+    const char* p = static_cast<const char*>(PF_LOCK_HANDLE(h));
+    bool ok = false;
+    if (p && len > sizeof(kSeqMagic) && std::memcmp(p, kSeqMagic, sizeof(kSeqMagic) - 1) == 0) {
+        const char* end = static_cast<const char*>(std::memchr(p, '\n', len));
+        if (end) {
+            link = std::atol(p + sizeof(kSeqMagic) - 1);
+            if (text) text->assign(end + 1, p + len);
+            ok = true;
+        }
+    }
+    PF_UNLOCK_HANDLE(h);
+    return ok;
+}
+
+static size_t SeqSize(PF_InData* in_data, PF_Handle h) {
+    return h ? size_t(PF_GET_HANDLE_SIZE(h)) : 0;
+}
+
+static PF_Err SequenceSetup(PF_InData* in_data, PF_OutData* out_data) {
+    out_data->sequence_data = NewSeq(in_data, 0, std::string());
+    pm::logLine("Seq SETUP");
+    return PF_Err_NONE;
+}
+
+// Saving and duplicating (build 17+): an independent copy, ours no longer.
+static PF_Err GetFlattenedSequenceData(PF_InData* in_data, PF_OutData* out_data) {
+    PF_Handle h = in_data->sequence_data;
+    long link = 0;
+    std::string text;
+    ReadSeq(in_data, h, link, &text);
+    out_data->sequence_data = NewSeq(in_data, link, text);
+    pm::logLine("Seq GET_FLATTENED: %zu bytes, link %ld", SeqSize(in_data, out_data->sequence_data), link);
+    return PF_Err_NONE;
+}
+
+// A clone for rendering gets no sequence data. With data (the instance a
+// saved project opens with), put back a link file this computer lacks.
+static PF_Err SequenceResetup(PF_InData* in_data, PF_OutData* out_data) {
+    PF_Handle h = in_data->sequence_data;
+    if (!h) return PF_Err_NONE;
+    long link = 0;
+    std::string text;
+    const bool ours = ReadSeq(in_data, h, link, &text);
+    pm::logLine("Seq RESETUP: %zu bytes, ours %d, link %ld", SeqSize(in_data, h), (int)ours, link);
+    if (ours && link > 0 && !text.empty() && pm::linkedText(link).empty()) {
+        const bool ok = pm::writeLinkedText(link, text);
+        pm::logLine("Link %ld: restored its file from the project (%zu chars) -> %s", link, text.size(), ok ? "ok" : "FAILED");
+    }
+    out_data->sequence_data = h;
+    return PF_Err_NONE;
+}
+
+static PF_Err SequenceFlatten(PF_InData* in_data, PF_OutData* out_data) {
+    pm::logLine("Seq FLATTEN: %zu bytes", SeqSize(in_data, in_data->sequence_data));
+    out_data->sequence_data = in_data->sequence_data;  // already flat
+    return PF_Err_NONE;
+}
+
+static PF_Err SequenceSetdown(PF_InData* in_data, PF_OutData* out_data) {
+    if (in_data->sequence_data) PF_DISPOSE_HANDLE(in_data->sequence_data);
+    out_data->sequence_data = nullptr;
+    return PF_Err_NONE;
+}
+
+// Keep the linked LUT (or none) in sequence data, where Premiere saves it.
+static void StoreLinkInSequence(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], const char* why) {
+    const long link = LinkOf(params);
+    const std::string text = link > 0 ? pm::linkedText(link) : std::string();
+    if (link > 0 && text.empty()) return;  // no file here: keep what the project carries
+    long had = 0;
+    std::string hadText;
+    PF_Handle h = in_data->sequence_data;
+    if (ReadSeq(in_data, h, had, &hadText) && had == link && hadText == text) return;
+    // Always a new handle: Premiere saves its own copy, which changes only
+    // when the effect hands over a new one. Writing in place reached the
+    // instance but not the saved project (tested build 17: it kept the first
+    // link stored). The old handle stays the host's: disposing it here
+    // could free one Premiere still uses.
+    h = NewSeq(in_data, link, text);
+    if (!h) return;
+    out_data->sequence_data = h;
+    out_data->out_flags |= PF_OutFlag_FORCE_RERENDER;
+    pm::logLine("Link %ld: kept in the effect's sequence data (%s, %zu chars)", link, why, text.size());
+}
+
 // Change LUT: load the chosen .cube into the LUT parameter. Edit LUT: ask the
 // panel for the match. Link (set by the UXP panel): copy the linked file into
 // the LUT parameter, so the project carries it to computers without the file.
@@ -496,7 +611,10 @@ static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Para
         RequestEdit(in_data, params);
         return PF_Err_NONE;
     }
-    if (extra && extra->param_index == PM_LINK) return CopyLinkIn(in_data, out_data, params, "changed");
+    if (extra && extra->param_index == PM_LINK) {
+        StoreLinkInSequence(in_data, out_data, params, "changed");
+        return CopyLinkIn(in_data, out_data, params, "changed");
+    }
     if (!extra || extra->param_index != PM_PICK) return PF_Err_NONE;
     const std::wstring path = PickCube(in_data);
     if (path.empty()) {
@@ -670,8 +788,14 @@ extern "C" DllExport PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutDat
             case PF_Cmd_USER_CHANGED_PARAM:
                 return UserChangedParam(in_data, out_data, params, reinterpret_cast<const PF_UserChangedParamExtra*>(extra));
             case PF_Cmd_UPDATE_PARAMS_UI:
+                StoreLinkInSequence(in_data, out_data, params, "update ui");
                 ShowLutName(in_data, params, "update");
                 return PF_Err_NONE;
+            case PF_Cmd_SEQUENCE_SETUP:     return SequenceSetup(in_data, out_data);
+            case PF_Cmd_SEQUENCE_RESETUP:   return SequenceResetup(in_data, out_data);
+            case PF_Cmd_SEQUENCE_FLATTEN:   return SequenceFlatten(in_data, out_data);
+            case PF_Cmd_SEQUENCE_SETDOWN:   return SequenceSetdown(in_data, out_data);
+            case PF_Cmd_GET_FLATTENED_SEQUENCE_DATA: return GetFlattenedSequenceData(in_data, out_data);
             default:                        return PF_Err_NONE;
         }
     } catch (...) {

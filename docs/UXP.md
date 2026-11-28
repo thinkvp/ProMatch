@@ -59,7 +59,7 @@ captures the two fixtures.
 | Capture (camera alone) | **Works** | **Pixel-identical** to the CEP capture of the same playhead (0 of 2,073,600 pixels differ). Hides the tracks above, switches ProMatch's Amount off and puts both back, as in CEP. Each change adds undo steps |
 | Auto (OpenCV, face models) | **Works** | In the WebView, through a script tag; 22 pairs in ~1.5 s |
 | Edit LUT request → open match | **Works** in the harness | The panel watches `edit-request.json`. `bringToFront` asks the plugin (`pluginManager…showPanel`), not tried in Premiere |
-| Apply | **Works on this computer** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. **The project doesn't carry the LUT yet**: another computer needs the link files |
+| Apply | **Works** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. The project carries the LUT in the effect's sequence data (build 16+), but on another computer a clip only picks it up once it has been selected |
 | Calibration (ACEScct etc.) | **No** | Needs clip geometry and the pattern capture in UXP (Apply's link would carry the pattern) |
 | Fit the whole clip for a capture (16:9 in 9:16) | **No** | No UXP getter for Scale to Frame Size; captures show the clip as framed |
 | Sequence colour setup | **Partial** | Linear compositing only. Working space, tone mapping and gamut compression aren't in UXP yet, so frames are labelled Rec. 709 |
@@ -82,21 +82,29 @@ effect has a numeric **Link** too (build 13+, disk ID 9, hidden in Effect Contro
 Tested in Premiere 26.3.2 (effect builds 13 and 14): Link is set, saved with the project, and the
 effect renders the linked LUT (`effect.log`: `link=… linked … id=<match>`).
 
-**Not solved: the project doesn't carry the LUT.** The plan was for the effect to copy the file
-into its own LUT parameter when Link changes. But Premiere doesn't send `USER_CHANGED_PARAM` for a
-value a script sets. Build 14 tried the copy on `UPDATE_PARAMS_UI` (sent when Effect Controls
-shows the clip): the effect wrote the parameter without error, but Premiere kept the old value, as
-the SDK warns. Build 15 dropped it. Options:
+**Carrying the LUT in the project: the effect's sequence data (builds 16–18).** The first plan
+was to copy the file into the LUT parameter, but that can't work. Premiere sends no
+`USER_CHANGED_PARAM` for a value a script sets. A value written during `UPDATE_PARAMS_UI` is
+dropped (build 14). What works instead:
 
-- **The effect's sequence data.** The effect keeps the linked text in its sequence data, which
-  Premiere saves with the project (`SEQUENCE_FLATTEN` / `RESETUP`), and renders from it when the
-  file is missing. Needs nobody to click anything, but whether Premiere saves and restores it, and
-  whether the effect may write it while rendering, needs a spike.
-- **Link files beside the project.** Apply also writes them to `ProMatch LUTs\Links` beside the
-  `.prproj`, which already travels with it (LUT copies, Matches). The panel copies them into
-  AppData when it opens that project on another computer, so the panel has to run there once.
-- **One click in Effect Controls.** The effect's LUT button offers "Store in project" while the
-  link and the stored LUT differ. A real click does reach `USER_CHANGED_PARAM`.
+- On `UPDATE_PARAMS_UI` (Effect Controls showing the clip) the effect keeps `PMSQ1 <link>` plus the
+  text in its **sequence data**. The UXP build deselects and reselects the clips after Apply
+  (`PM_refreshEffectControls`, through `TrackItemSelection.createEmptySelection(callback)`), so this
+  happens straight away.
+- Premiere saves that with the project without calling the effect (no `SEQUENCE_FLATTEN` or
+  `GET_FLATTENED_SEQUENCE_DATA` on save, build 17). It only saves a **new handle** the effect hands
+  over (`out_data->sequence_data`); writing the existing one in place didn't reach the saved copy.
+  Build 18 always hands over a new one.
+- When Effect Controls first shows the clip in a reopened project, the effect gets the data back
+  (`SEQUENCE_RESETUP`). If the link file is missing, it writes it back (tested: link files moved
+  away, project reopened, `Link 3031510: restored its file from the project -> ok`).
+
+Limits: render instances never see sequence data, and the effect only gets it back once Effect
+Controls shows the clip. So on a computer without the link files, a clip renders its stored LUT
+(or none) until it has been selected once. After that the CPU path picks up the restored file at
+once, and the GPU path too from build 18. Build 18's new-handle-per-Apply is untested, and it leaves
+old handles to Premiere (about 290 KB each). For zero-touch opening elsewhere, a fallback could
+pair this with link files kept beside the project (`ProMatch LUTs\Links`).
 
 Re-run U4 on each Premiere release as well: if Adobe adds arbitrary-data parameters to UXP, none
 of this is needed.

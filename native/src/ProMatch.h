@@ -9,9 +9,9 @@
 #define PM_MAJOR 1
 #define PM_MINOR 0
 #define PM_BUG   0
-#define PM_BUILD 15
+#define PM_BUILD 18
 // PF_VERSION(1, 0, 0, PF_Stage_DEVELOP, PM_BUILD); must equal AE_Effect_Version in the PiPL.
-#define PM_VERSION_PACKED 524303
+#define PM_VERSION_PACKED 524306
 
 // Parameter indices (0 is the input layer). The GPU filter reads them too.
 // Build 7 dropped the visible Match ID (index 1 before): the ID now travels
@@ -32,6 +32,10 @@
 // refuses the plug-in.
 //   PF_OutFlag_PIX_INDEPENDENT (1 << 10)
 //   PF_OutFlag_SEND_UPDATE_PARAMS_UI (1 << 26): to label the button with the LUT's name
-#define PM_OUTFLAGS  0x04000400
+//   PF_OutFlag_SEQUENCE_DATA_NEEDS_FLATTENING (1 << 4): build 17+, so Premiere
+//     saves the sequence data (the linked LUT) through the flatten calls
+#define PM_OUTFLAGS  0x04000410
 //   PF_OutFlag2_SUPPORTS_THREADED_RENDERING (1 << 27)
-#define PM_OUTFLAGS2 0x08000000
+//   PF_OutFlag2_SUPPORTS_GET_FLATTENED_SEQUENCE_DATA (1 << 23): required with
+//     NEEDS_FLATTENING and threaded rendering
+#define PM_OUTFLAGS2 0x08800000
