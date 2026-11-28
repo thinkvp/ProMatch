@@ -826,6 +826,34 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
    * sends the effect UPDATE_PARAMS_UI, where it relabels its LUT button with
    * the new LUT's name.
    */
+  /**
+   * Every link the project's clips use, in every sequence: what pruning old
+   * link files must keep (app.ts pruneLinks). Reads only Link (a number).
+   */
+  async PM_linksInUse() {
+    const project = await ppro.Project.getActiveProject()
+    if (!project) throw new Error('No project is open.')
+    const used = new Set<number>()
+    for (const seq of (await project.getSequences()) ?? []) {
+      const tracks = await videoTracks(seq)
+      for (let t = 0; t < tracks.count; t++) {
+        const items: any[] = (await tracks.get(t)).getTrackItems(ppro.Constants.TrackItemType.CLIP, false) ?? []
+        for (const item of items) {
+          const chain = await item.getComponentChain()
+          for (let k = 0; k < chain.getComponentCount(); k++) {
+            const comp = chain.getComponentAtIndex(k)
+            if (!String(await comp.getMatchName()).includes(EFFECT_MATCH)) continue
+            const li = paramIndex(comp, 'Link')
+            if (li < 0) continue
+            const v = Math.round(Number(plain(await chain.getComponentAtIndex(k).getParam(li).getValueAtTime(tickTime(ticksOf(await item.getInPoint()))))))
+            if (v > 0) used.add(v)
+          }
+        }
+      }
+    }
+    return [...used]
+  },
+
   async PM_refreshEffectControls() {
     const { seq } = await context()
     const items: any[] = ((await (await seq.getSelection()).getTrackItems()) ?? []).slice()

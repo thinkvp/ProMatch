@@ -2043,7 +2043,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
       )
       this.renderProgress()
       this.renderHint()
-      if (r.link && r.clips.some((c) => c.linked)) await this.keepLinkWithProject(r.link, folder)
+      if (r.link && r.clips.some((c) => c.linked)) {
+        await this.keepLinkWithProject(r.link, folder)
+        void this.pruneLinks(id, r.link, folder)
+      }
     } catch (e) {
       log(`Apply: ${(e as Error).message}`, 'error')
       this.showResult(`<div class="er-title">Not applied</div><p class="small">${escapeHtml((e as Error).message)}</p>`, 'warn')
@@ -2068,6 +2071,42 @@ Captured in ${setupName(colour)} colour management` : ''}`
       else log(`Link ${link}: this project has never been saved, so its link went to ${dir}; move it to ProMatch LUTs\\Links beside the project once it is saved, or other computers won't show the match.`, 'warn')
     } catch (e) {
       log(`Link ${link}: could not keep it beside the project (${(e as Error).message}): other computers won't show this match.`, 'warn')
+    }
+  }
+
+  /**
+   * Delete link files of match `id` that no clip in the project uses any
+   * more, from the data folder and beside the project: one is written per
+   * Apply (about 290 KB). Only files over a day old (undo within a session
+   * can bring an older link back), only this match's (the data folder is
+   * shared by every project), and the project's clips are only scanned
+   * (host linksInUse, every sequence) when there is something to delete.
+   */
+  private async pruneLinks(id: number, keep: number, folder: { dir: string; withProject: boolean }): Promise<void> {
+    try {
+      const dayAgo = Date.now() - 24 * 60 * 60 * 1000
+      const candidates: string[] = []
+      for (const dir of [files.join(files.dataDir(), 'links'), ...(folder.withProject ? [files.join(folder.dir, 'Links')] : [])]) {
+        for (const name of await files.listDir(dir)) {
+          const m = /^(\d+)\.pmlut$/.exec(name)
+          if (!m || Number(m[1]) === keep) continue
+          const p = files.join(dir, name)
+          if ((await files.mtime(p)) > dayAgo) continue
+          const head = (await files.readText(p)).slice(0, 40)
+          if (new RegExp(`^PMLUT[23] ${id} `).test(head)) candidates.push(p)
+        }
+      }
+      if (!candidates.length) return
+      const used = new Set(await host.linksInUse())
+      let removed = 0
+      for (const p of candidates) {
+        if (used.has(Number(/(\d+)\.pmlut$/.exec(p)![1]))) continue
+        await files.remove(p)
+        removed++
+      }
+      if (removed) log(`Removed ${removed} old link file(s) of this match that no clip uses any more.`)
+    } catch (e) {
+      log(`Could not tidy old link files: ${(e as Error).message}`, 'warn')
     }
   }
 

@@ -241,6 +241,9 @@ export const displayColourManagement = () => call<boolean | null>('PM_displayCol
 /** How the clip that will show match `id`'s calibration pattern sits in the sequence frame (PM_clipGeometry). */
 export const clipGeometry = (id: number) => call<ClipGeometry>('PM_clipGeometry', { id })
 
+/** UXP build: every link the project's clips use (PM_linksInUse), for pruning old link files. */
+export const linksInUse = () => call<number[]>('PM_linksInUse')
+
 /** Reselect the selected clips so Effect Controls redraws (the effect's LUT name). */
 export const refreshEffectControls = () => call<number>('PM_refreshEffectControls')
 
