@@ -384,6 +384,12 @@ The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
   parameter is still off limits.
 - **The UXP capture is pixel-identical to the CEP capture** of the same playhead, including the
   hidden tracks and ProMatch off.
+- **L1: the effect's Link (builds 13–15).** UXP sets a numeric effect parameter fine, and
+  Premiere saves it with the project. The effect renders the linked file (GPU log
+  `link=7923058 linked … id=6167843`). Premiere sends **no** `USER_CHANGED_PARAM` for the scripted
+  change. Writing the LUT parameter during `UPDATE_PARAMS_UI` returns no error, but Premiere keeps
+  the old value (read back through ExtendScript: still the earlier match 9294909). So Apply works
+  from UXP, but the project doesn't carry the LUT yet (docs/UXP.md lists the options).
 
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 

@@ -66,6 +66,12 @@
       PM_displayColourManagement: () => null,
       PM_selection: () => [],
       PM_refreshEffectControls: () => 0,
+      // As src/uxp/premiere.ts: the text to links\<link>.pmlut, Link set on one clip.
+      PM_applyMatch: (a) => {
+        const link = 1234567
+        put(`${HOME}\\AppData\\Roaming\\ProMatch\\links\\${link}.pmlut`, toB64(enc.encode(a.lut)))
+        return { missingEffect: false, link, failed: [], clips: [{ name: 'CamB', track: 1, added: true, previousId: 0, embedded: false, linked: true, lutNote: null, before: [], effects: [], colorMode: false }] }
+      },
     }
     const shellOps = { openExternal: () => null, showPanel: () => true }
 

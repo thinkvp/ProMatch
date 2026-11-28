@@ -891,6 +891,9 @@ function PM_applyMatch(argJson) {
             }
             if (midP) midP.setValue(id, true);
             if (revP) revP.setValue(rev, true);
+            // Build 13+: a Link the UXP panel set would win over the LUT just stored.
+            var linkP = _pmParam(fx.comp, "Link");
+            if (linkP && Number(linkP.getValue()) !== 0) linkP.setValue(0, true);
             var wasAdded = false;
             for (var x = 0; x < added.length; x++) if (added[x] === targets[q].track + ":" + targets[q].index) wasAdded = true;
             var colorMode = false;

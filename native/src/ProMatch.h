@@ -9,9 +9,9 @@
 #define PM_MAJOR 1
 #define PM_MINOR 0
 #define PM_BUG   0
-#define PM_BUILD 12
+#define PM_BUILD 15
 // PF_VERSION(1, 0, 0, PF_Stage_DEVELOP, PM_BUILD); must equal AE_Effect_Version in the PiPL.
-#define PM_VERSION_PACKED 524300
+#define PM_VERSION_PACKED 524303
 
 // Parameter indices (0 is the input layer). The GPU filter reads them too.
 // Build 7 dropped the visible Match ID (index 1 before): the ID now travels
@@ -23,6 +23,10 @@
 // Edit LUT. Builds 8 and 9 were test builds (a lone button; a group).
 #define PM_PARAM_PICK      3
 #define PM_PARAM_EDIT      4
+// Build 13+: "Link", after those (same reason). The UXP panel sets it to
+// pick <data>/links/<link>.pmlut (lut_engine.h linked LUTs); 0 = none, the
+// LUT parameter alone. Not shown in Effect Controls.
+#define PM_PARAM_LINK      5
 
 // Global out flags. PiPL and GlobalSetup must agree, or After Effects
 // refuses the plug-in.

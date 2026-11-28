@@ -564,6 +564,69 @@ bool fileExists(const std::wstring& path) {
 #endif
 }
 
+// Size and modification time of a file, or false if it can't be read.
+static bool fileStamp(const std::wstring& path, uint64_t& size, uint64_t& time) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return false;
+    size = (uint64_t(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
+    time = (uint64_t(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
+#else
+    struct stat st;
+    if (stat(toUtf8(path).c_str(), &st) != 0) return false;
+    size = uint64_t(st.st_size);
+    time = uint64_t(st.st_mtime);
+#endif
+    return true;
+}
+
+std::string linkedText(long link) {
+    if (link <= 0) return std::string();
+#ifdef _WIN32
+    const std::wstring rel = L"links\\" + std::to_wstring(link) + L".pmlut";
+#else
+    const std::wstring rel = L"links/" + std::to_wstring(link) + L".pmlut";
+#endif
+    const std::wstring path = dataPath(rel);
+    uint64_t size = 0, time = 0;
+    if (!fileStamp(path, size, time)) return std::string();
+    struct Entry {
+        long link;
+        uint64_t size, time;
+        std::string text;
+    };
+    static std::mutex mu;
+    static std::vector<Entry> recent;  // newest last
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        for (const Entry& e : recent)
+            if (e.link == link && e.size == size && e.time == time) return e.text;
+    }
+    std::string text;
+    if (FILE* f = openFile(path, "rb")) {
+        char buf[1 << 16];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+    // Half-written (the panel writes a temp file and renames, but be safe): try again next time.
+    if (text.size() != size && text.size() + 2 < size) return std::string();
+    std::lock_guard<std::mutex> lock(mu);
+    recent.push_back(Entry{link, size, time, text});
+    if (recent.size() > 8) recent.erase(recent.begin());
+    return text;
+}
+
+std::shared_ptr<const Lut3D> linkedLut(long link, std::string* error) {
+    const std::string text = linkedText(link);
+    if (text.empty()) {
+        if (error && link > 0) *error = "no file for link " + std::to_string(link);
+        return nullptr;
+    }
+    return embeddedLut(text.data(), text.size(), error);
+}
+
 #ifndef _WIN32
 static std::wstring homeDir() {
     const char* home = std::getenv("HOME");

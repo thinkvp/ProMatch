@@ -357,6 +357,20 @@ private:
     // parameter changes, and the LUT can't vary over time).
     void ReadLut(PrTime t) {
         mLutRead = true;
+        // Build 13+: a Link set by the UXP panel names a file that wins over
+        // the parameter (lut_engine.h linked LUTs); without the file, the
+        // parameter (which the effect copies the file into) is used.
+        mLink = std::lround(Float(GetParam(PM_PARAM_LINK, t)));
+        mSource = "embedded";
+        if (mLink > 0) {
+            std::string err;
+            mLut = pm::linkedLut(mLink, &err);
+            if (mLut) {
+                mSource = "linked";
+                return;
+            }
+            pm::logLine("GPU: link %ld: %s; using the LUT parameter", mLink, err.c_str());
+        }
         // An arbitrary-data param arrives as a memory block (the UTF-16 PMLUT
         // text), a fresh copy on every read, so it is ours to dispose (P10).
         const PrParam p = GetParam(PM_PARAM_LUT, t);
@@ -377,11 +391,12 @@ private:
         static std::mutex mu;
         static std::string last;
         char key[240];
-        std::snprintf(key, sizeof(key), "GPU Render %s fmt=%s %dx%d %s rowbytes=%ld/%ld amount=%.3f lut=%d%s",
+        std::snprintf(key, sizeof(key), "GPU Render %s fmt=%s %dx%d %s rowbytes=%ld/%ld amount=%.3f link=%ld %s lut=%d id=%ld%s",
                       FrameworkName(mDeviceInfo.outDeviceFramework),
                       format == PrPixelFormat_GPU_BGRA_4444_32f ? "32f" : "16f", width, height,
-                      inPlace ? "in-place" : "src->dst", srcRowBytes, dstRowBytes, amount,
-                      mLut ? (mLut->probe ? mLut->probe : mLut->size) : 0, mLut && mLut->probe ? " pattern" : "");
+                      inPlace ? "in-place" : "src->dst", srcRowBytes, dstRowBytes, amount, mLink, mSource,
+                      mLut ? (mLut->probe ? mLut->probe : mLut->size) : 0, mLut ? mLut->id : 0L,
+                      mLut && mLut->probe ? " pattern" : "");
         std::lock_guard<std::mutex> lock(mu);
         if (last != key) {
             last = key;
@@ -391,6 +406,8 @@ private:
 
     bool mLutRead = false;
     std::shared_ptr<const pm::Lut3D> mLut;
+    long mLink = 0;
+    const char* mSource = "embedded";
 };
 
 }  // namespace

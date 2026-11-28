@@ -52,6 +52,7 @@ enum {
     PM_LUT = PM_PARAM_LUT,
     PM_PICK = PM_PARAM_PICK,
     PM_EDIT = PM_PARAM_EDIT,
+    PM_LINK = PM_PARAM_LINK,
     PM_NUM_PARAMS
 };
 
@@ -62,6 +63,7 @@ enum {
     DISK_LUT = 4,
     DISK_PICK = 5,
     DISK_EDIT = 7,  // 6 and 8 were build 9's group; not reused
+    DISK_LINK = 9,
 };
 
 static const A_long kPremiere = 'PrMr';
@@ -274,21 +276,59 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     PF_ADD_BUTTON("LUT ", "Change LUT", 0, PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY, DISK_PICK);
     PF_ADD_BUTTON("Match", "Edit LUT", 0, PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY, DISK_EDIT);
 
+    // Build 13+: which <data>/links/<link>.pmlut to render (the UXP panel
+    // sets it; lut_engine.h linked LUTs). Supervised: a change copies that
+    // file into "LUT", so the project carries the LUT (UserChangedParam).
+    // Up to 9,999,999 so every value is exact as a 32-bit float too.
+    AEFX_CLR_STRUCT(def);
+    def.flags = PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY;
+    def.ui_flags = PF_PUI_NO_ECW_UI;
+    PF_ADD_FLOAT_SLIDER("Link", 0, 9999999, 0, 9999999, AEFX_DEFAULT_CURVE_TOLERANCE, 0, PF_Precision_INTEGER, 0, false,
+                        DISK_LINK);
+
     out_data->num_params = PM_NUM_PARAMS;
     return PF_Err_NONE;
 }
 
 // ------------------------------------------------------ the LUT button
 
-// The effect's LUT (cached by content), or nullptr.
-static std::shared_ptr<const pm::Lut3D> CurrentLut(PF_InData* in_data, PF_ParamDef* params[]) {
+static long LinkOf(PF_ParamDef* params[]) {
+    return std::lround(params[PM_LINK]->u.fs_d.value);
+}
+
+// The LUT to render (cached by content), or nullptr: the linked file while
+// Link names one that exists, else the LUT parameter. `source` says which.
+static std::shared_ptr<const pm::Lut3D> EffectiveLut(PF_InData* in_data, PF_ParamDef* params[], const char** source,
+                                                     std::string* error) {
+    const long link = LinkOf(params);
+    if (link > 0) {
+        std::string err;
+        std::shared_ptr<const pm::Lut3D> lut = pm::linkedLut(link, &err);
+        if (lut) {
+            if (source) *source = "linked";
+            return lut;
+        }
+        static std::mutex mu;
+        static long lastMissing = 0;
+        std::lock_guard<std::mutex> lock(mu);
+        if (lastMissing != link) {
+            lastMissing = link;
+            pm::logLine("Link %ld: %s; using the LUT parameter", link, err.c_str());
+        }
+    }
+    if (source) *source = "embedded";
     PF_Handle arb = params[PM_LUT]->u.arb_d.value;
     if (!arb) return nullptr;
     const size_t len = size_t(PF_GET_HANDLE_SIZE(arb));
     const void* p = PF_LOCK_HANDLE(arb);
-    std::shared_ptr<const pm::Lut3D> lut = pm::embeddedLut(p, len);
+    std::shared_ptr<const pm::Lut3D> lut = pm::embeddedLut(p, len, error);
     PF_UNLOCK_HANDLE(arb);
     return lut;
+}
+
+// The effect's LUT, or nullptr.
+static std::shared_ptr<const pm::Lut3D> CurrentLut(PF_InData* in_data, PF_ParamDef* params[]) {
+    return EffectiveLut(in_data, params, nullptr, nullptr);
 }
 
 // The button's text: the LUT's file name, whole (a button's text isn't held
@@ -407,8 +447,48 @@ static void RequestEdit(PF_InData* in_data, PF_ParamDef* params[]) {
     pm::logLine("Edit LUT: requested match %ld (%s)", lut->id, lut->name.c_str());
 }
 
+// Put `bytes` (PMLUT text, UTF-16LE) in the LUT parameter and say it changed.
+static PF_Err SetLutParam(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[],
+                          const std::vector<uint8_t>& bytes) {
+    PF_Handle h = params[PM_LUT]->u.arb_d.value;
+    if (h) {
+        if (PF_RESIZE_HANDLE(A_u_long(bytes.size()), &h) != PF_Err_NONE) return PF_Err_OUT_OF_MEMORY;
+    } else {
+        h = PF_NEW_HANDLE(bytes.size());
+        if (!h) return PF_Err_OUT_OF_MEMORY;
+    }
+    void* p = PF_LOCK_HANDLE(h);
+    if (p) std::memcpy(p, bytes.data(), bytes.size());
+    PF_UNLOCK_HANDLE(h);
+    params[PM_LUT]->u.arb_d.value = h;
+    params[PM_LUT]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+    out_data->out_flags |= PF_OutFlag_FORCE_RERENDER | PF_OutFlag_REFRESH_UI;
+    return PF_Err_NONE;
+}
+
+// Copy the linked file into the LUT parameter when it holds something else,
+// so the project carries the LUT to computers without the file. Only on
+// USER_CHANGED_PARAM for Link, which Premiere doesn't send for a value a
+// script sets (tested 26.3.2, build 13). Build 14 also tried it on
+// UPDATE_PARAMS_UI: the effect wrote the parameter without error, but
+// Premiere kept the old value (as the SDK warns), so that was dropped.
+static PF_Err CopyLinkIn(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], const char* why) {
+    const long link = LinkOf(params);
+    if (link <= 0) return PF_Err_NONE;
+    const std::string text = pm::linkedText(link);
+    if (text.empty()) {
+        pm::logLine("Link %ld: no file to copy into the LUT parameter (%s)", link, why);
+        return PF_Err_NONE;
+    }
+    if (ArbText(in_data, params[PM_LUT]->u.arb_d.value) == text) return PF_Err_NONE;  // already there
+    const PF_Err err = SetLutParam(in_data, out_data, params, pm::toUtf16(text));
+    pm::logLine("Link %ld: copied into the LUT parameter (%s, %zu chars) -> err %d", link, why, text.size(), (int)err);
+    return err;
+}
+
 // Change LUT: load the chosen .cube into the LUT parameter. Edit LUT: ask the
-// panel for the match.
+// panel for the match. Link (set by the UXP panel): copy the linked file into
+// the LUT parameter, so the project carries it to computers without the file.
 static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[],
                                const PF_UserChangedParamExtra* extra) {
     pm::logLine("USER_CHANGED_PARAM index %d", extra ? (int)extra->param_index : -1);
@@ -416,6 +496,7 @@ static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Para
         RequestEdit(in_data, params);
         return PF_Err_NONE;
     }
+    if (extra && extra->param_index == PM_LINK) return CopyLinkIn(in_data, out_data, params, "changed");
     if (!extra || extra->param_index != PM_PICK) return PF_Err_NONE;
     const std::wstring path = PickCube(in_data);
     if (path.empty()) {
@@ -455,20 +536,12 @@ static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Para
     if (tag != std::string::npos) id = std::atol(text.c_str() + tag + 17);
     const std::vector<uint8_t> bytes = pm::toUtf16(pm::toEmbeddedText(cube, id, pm::toUtf8(stem)));
 
-    // Write the new text into the parameter's handle and say it changed.
-    PF_Handle h = params[PM_LUT]->u.arb_d.value;
-    if (h) {
-        if (PF_RESIZE_HANDLE(A_u_long(bytes.size()), &h) != PF_Err_NONE) return PF_Err_OUT_OF_MEMORY;
-    } else {
-        h = PF_NEW_HANDLE(bytes.size());
-        if (!h) return PF_Err_OUT_OF_MEMORY;
+    // A LUT picked here replaces any link: the effect shows what was picked.
+    if (const PF_Err err = SetLutParam(in_data, out_data, params, bytes)) return err;
+    if (LinkOf(params) > 0) {
+        params[PM_LINK]->u.fs_d.value = 0;
+        params[PM_LINK]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
     }
-    void* p = PF_LOCK_HANDLE(h);
-    if (p) std::memcpy(p, bytes.data(), bytes.size());
-    PF_UNLOCK_HANDLE(h);
-    params[PM_LUT]->u.arb_d.value = h;
-    params[PM_LUT]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
-    out_data->out_flags |= PF_OutFlag_FORCE_RERENDER | PF_OutFlag_REFRESH_UI;
     pm::logLine("LUT button: loaded %s (%d^3, %zu bytes)", pm::toUtf8(path).c_str(), cube.size, bytes.size());
     ShowLutName(in_data, params, "picked");
     return PF_Err_NONE;
@@ -508,28 +581,22 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
         }
     }
 
-    // The embedded LUT (or the calibration pattern, whatever Amount says).
-    std::shared_ptr<const pm::Lut3D> lut;
-    PF_Handle arb = params[PM_LUT]->u.arb_d.value;
-    if (arb) {
-        const size_t len = size_t(PF_GET_HANDLE_SIZE(arb));
-        const void* p = PF_LOCK_HANDLE(arb);
-        std::string err;
-        lut = pm::embeddedLut(p, len, &err);
-        if (!lut && !err.empty()) pm::logLine("Embedded LUT: %s", err.c_str());
-        PF_UNLOCK_HANDLE(arb);
-    }
+    // The linked or embedded LUT (or the calibration pattern, whatever Amount says).
+    const char* from = "embedded";
+    std::string lutErr;
+    std::shared_ptr<const pm::Lut3D> lut = EffectiveLut(in_data, params, &from, &lutErr);
+    if (!lut && !lutErr.empty()) pm::logLine("Embedded LUT: %s", lutErr.c_str());
     const long id = lut ? lut->id : 0;
-    const char* source = !lut ? "none" : (lut->probe ? "pattern" : "embedded");
+    const char* source = !lut ? "none" : (lut->probe ? "pattern" : from);
 
     // Log each new render setup once, not every frame.
     {
         static std::mutex mu;
         static std::string last;
         char key[200];
-        std::snprintf(key, sizeof(key), "Render fmt=%s %dx%d rowbytes=%ld id=%ld amount=%.3f lut=%s %d",
+        std::snprintf(key, sizeof(key), "Render fmt=%s %dx%d rowbytes=%ld id=%ld link=%ld amount=%.3f lut=%s %d",
                       isFloat ? "BGRA32f" : (layout == pm::Layout::BGRA ? "BGRA8u" : "ARGB8"), (int)output->width,
-                      (int)output->height, (long)output->rowbytes, id, amount, source,
+                      (int)output->height, (long)output->rowbytes, id, LinkOf(params), amount, source,
                       lut ? (lut->probe ? lut->probe : lut->size) : 0);
         std::lock_guard<std::mutex> lock(mu);
         if (last != key) {

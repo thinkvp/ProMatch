@@ -59,26 +59,44 @@ captures the two fixtures.
 | Capture (camera alone) | **Works** | **Pixel-identical** to the CEP capture of the same playhead (0 of 2,073,600 pixels differ). Hides the tracks above, switches ProMatch's Amount off and puts both back, as in CEP. Each change adds undo steps |
 | Auto (OpenCV, face models) | **Works** | In the WebView, through a script tag; 22 pairs in ~1.5 s |
 | Edit LUT request → open match | **Works** in the harness | The panel watches `edit-request.json`. `bringToFront` asks the plugin (`pluginManager…showPanel`), not tried in Premiere |
-| Apply | **Partial** | Saves the .cube and the match, then shows the Lumetri / Color Mode steps. **Can't store the LUT in the ProMatch effect** (below) |
-| Calibration (ACEScct etc.) | **No** | Goes through the same effect parameter |
+| Apply | **Works on this computer** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. **The project doesn't carry the LUT yet**: another computer needs the link files |
+| Calibration (ACEScct etc.) | **No** | Needs clip geometry and the pattern capture in UXP (Apply's link would carry the pattern) |
 | Fit the whole clip for a capture (16:9 in 9:16) | **No** | No UXP getter for Scale to Frame Size; captures show the clip as framed |
 | Sequence colour setup | **Partial** | Linear compositing only. Working space, tone mapping and gamut compression aren't in UXP yet, so frames are labelled Rec. 709 |
 | Media colour space, Display Color Management | **Partial** | No UXP getter. Display CM falls back to Premiere's prefs file, as in CEP |
 | Reveal in Explorer | **Partial** | Opens the folder (UXP can't select the file) |
 
-### The blocker: the LUT in the effect
+### Apply: the effect's Link
 
-UXP can't set or read the effect's arbitrary-data LUT parameter (spikes/SPIKES.md U4). One-click
-Apply, the portable project (the LUT travels inside it) and calibration all depend on it. The
-likely way round it is in the native effect, which UXP doesn't affect:
+UXP can't set or read the effect's arbitrary-data LUT parameter (spikes/SPIKES.md U4), so the
+effect has a numeric **Link** too (build 13+, disk ID 9, hidden in Effect Controls):
 
-1. Add a plain numeric parameter (say **Link**, new disk ID 9), which UXP *can* set.
-2. On Apply the panel writes the effect text to `%APPDATA%\ProMatch\links\<link>.pmlut` with a
-   fresh Link value each time, so setting it re-renders, then sets Link on the clips.
-3. The effect renders that file when its Link doesn't match its embedded LUT. To keep projects
-   portable it should copy the text into its own LUT parameter the first time
-   (`PF_Cmd_USER_CHANGED_PARAM` / `UPDATE_PARAMS_UI`). Whether Premiere sends those for a scripted
-   change needs a spike.
+1. On Apply the UXP build writes the effect text to `%APPDATA%\ProMatch\links\<link>.pmlut`,
+   under a fresh link number each time so the change re-renders, and sets Link on the clips
+   (src/uxp/premiere.ts `PM_applyMatch`). It finds the clips already on a match by reading their
+   Link and the match ID at the start of that file.
+2. While Link names a file that exists, the effect renders that file (lut_engine.h linked LUTs,
+   CPU and GPU). Otherwise it renders its LUT parameter.
+3. The CEP build's Apply resets Link to 0, so the LUT it stores wins.
+
+Tested in Premiere 26.3.2 (effect builds 13 and 14): Link is set, saved with the project, and the
+effect renders the linked LUT (`effect.log`: `link=… linked … id=<match>`).
+
+**Not solved: the project doesn't carry the LUT.** The plan was for the effect to copy the file
+into its own LUT parameter when Link changes. But Premiere doesn't send `USER_CHANGED_PARAM` for a
+value a script sets. Build 14 tried the copy on `UPDATE_PARAMS_UI` (sent when Effect Controls
+shows the clip): the effect wrote the parameter without error, but Premiere kept the old value, as
+the SDK warns. Build 15 dropped it. Options:
+
+- **The effect's sequence data.** The effect keeps the linked text in its sequence data, which
+  Premiere saves with the project (`SEQUENCE_FLATTEN` / `RESETUP`), and renders from it when the
+  file is missing. Needs nobody to click anything, but whether Premiere saves and restores it, and
+  whether the effect may write it while rendering, needs a spike.
+- **Link files beside the project.** Apply also writes them to `ProMatch LUTs\Links` beside the
+  `.prproj`, which already travels with it (LUT copies, Matches). The panel copies them into
+  AppData when it opens that project on another computer, so the panel has to run there once.
+- **One click in Effect Controls.** The effect's LUT button offers "Store in project" while the
+  link and the stored LUT differ. A real click does reach `USER_CHANGED_PARAM`.
 
 Re-run U4 on each Premiere release as well: if Adobe adds arbitrary-data parameters to UXP, none
 of this is needed.

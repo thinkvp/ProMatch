@@ -194,6 +194,8 @@ export interface ApplyResult {
   missingEffect: boolean
   /** Only for build-1 effects, which re-render through a Revision slider. */
   revision?: number | null
+  /** UXP build: the link number the clips were set to (effect build 13+, lut_engine.h linked LUTs). */
+  link?: number
   clips: Array<{
     name: string
     track: number
@@ -201,6 +203,8 @@ export interface ApplyResult {
     previousId: number
     /** The LUT is stored in the effect (saved with the project), not only read from AppData. */
     embedded: boolean
+    /** UXP build: set through the effect's Link instead; the effect stores the LUT itself (app.ts checkLinkCopied). */
+    linked?: boolean
     /** Why it was not embedded. */
     lutNote: string | null
     /** The clip's effects listed before ProMatch (display names). Not the real order: see app.ts apply. */

@@ -3,13 +3,14 @@
  * arguments and replies (src/panel/host.ts types them), done with Premiere's
  * UXP API (require('premierepro'), Premiere 25.6+).
  *
+ * The effect's LUT parameter is off limits: UXP rejects its arbitrary data
+ * ("Illegal Parameter type") and reading it crashed Premiere (spikes/SPIKES.md
+ * U4). Never touch it here, not even to read it. PM_applyMatch goes through
+ * the effect's numeric Link instead (build 13+, lut_engine.h linked LUTs).
+ *
  * What UXP can't do yet is said plainly by the call rather than faked:
- *   - storing the LUT in the ProMatch effect (PM_applyMatch): UXP rejects the
- *     effect's arbitrary-data parameter ("Illegal Parameter type"), and
- *     reading it crashed Premiere (spikes/SPIKES.md U4). Never touch the
- *     effect's LUT parameter here, not even to read it;
- *   - so calibration (the test pattern goes through that parameter too):
- *     PM_clipGeometry and PM_captureFrame `pattern`;
+ *   - calibration (no clip geometry or pattern capture yet): PM_clipGeometry
+ *     and PM_captureFrame `pattern`;
  *   - fitting the whole clip into the frame for a capture (QE's Scale to
  *     Frame Size has no UXP getter): captures show the clip as framed.
  *
@@ -303,6 +304,79 @@ async function waitForFile(p: string, ms: number): Promise<boolean> {
   return false
 }
 
+// ----------------------------------------------------------- linked LUTs
+
+/** <data>/links, where the effect looks for <link>.pmlut (lut_engine.h). */
+async function linksDir(): Promise<string> {
+  const env = (await fileOps.env()) as { appData: string; platform: string }
+  const sep = env.platform === 'darwin' ? '/' : '\\'
+  const dir = `${env.appData}${sep}ProMatch${sep}links`
+  await fileOps.mkdirp(dir)
+  return dir
+}
+
+/** Write the effect text under a fresh link number (via a temp file, so the effect never reads half). */
+async function writeLink(text: string): Promise<number> {
+  const dir = await linksDir()
+  const sep = dir.includes('/') ? '/' : '\\'
+  for (let tries = 0; tries < 20; tries++) {
+    const link = 1 + Math.floor(Math.random() * 9999998)
+    const path = `${dir}${sep}${link}.pmlut`
+    if (await fileOps.stat(path)) continue
+    await fileOps.writeText(`${path}.tmp`, text)
+    await fileOps.rename(`${path}.tmp`, path)
+    return link
+  }
+  throw new Error('Could not pick a free link number.')
+}
+
+const linkIds = new Map<number, number>()
+
+/** The match ID in link <link>'s text ("PMLUT3 <id> ..."), 0 if none. */
+async function matchIdOfLink(link: number): Promise<number> {
+  link = Math.round(link)
+  if (!(link > 0)) return 0
+  const known = linkIds.get(link)
+  if (known !== undefined) return known
+  let id = 0
+  try {
+    const dir = await linksDir()
+    const sep = dir.includes('/') ? '/' : '\\'
+    const head = String(await fileOps.readText(`${dir}${sep}${link}.pmlut`)).slice(0, 40)
+    const m = /^PMLUT[23] (\d+) /.exec(head)
+    id = m ? Number(m[1]) : 0
+  } catch {
+    id = 0
+  }
+  linkIds.set(link, id)
+  return id
+}
+
+/**
+ * Every video clip in the sequence whose ProMatch effect links match `id`.
+ * Only the Link (a number) is read: never the LUT parameter (U4).
+ */
+async function clipsWithMatch(tracks: Tracks, id: number): Promise<Clip[]> {
+  const out: Clip[] = []
+  for (let t = 0; t < tracks.count; t++) {
+    const items: any[] = (await tracks.get(t)).getTrackItems(ppro.Constants.TrackItemType.CLIP, false) ?? []
+    for (const item of items) {
+      const chain = await item.getComponentChain()
+      for (let k = 0; k < chain.getComponentCount(); k++) {
+        const comp = chain.getComponentAtIndex(k)
+        if (!String(await comp.getMatchName()).includes(EFFECT_MATCH)) continue
+        const li = paramIndex(comp, 'Link')
+        if (li < 0) break
+        const at = tickTime(ticksOf(await item.getInPoint()))
+        const link = Number(plain(await chain.getComponentAtIndex(k).getParam(li).getValueAtTime(at)))
+        if ((await matchIdOfLink(link)) === id) out.push({ item, track: t, name: String(await item.getName()) })
+        break
+      }
+    }
+  }
+  return out
+}
+
 // ---------------------------------------------------------- entry points
 
 export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
@@ -320,7 +394,9 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
   async PM_projectInfo() {
     const project = await ppro.Project.getActiveProject().catch(() => null)
     if (!project) return { name: null, path: null }
-    return { name: String(project.name), path: project.path ? String(project.path) : null }
+    // UXP gives the path in Windows' long form (\\?\D:\...); the panel wants the plain one.
+    const path = project.path ? String(project.path).replace(/^\\\\\?\\/, '') : null
+    return { name: String(project.name), path }
   },
 
   /**
@@ -441,8 +517,84 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     return { added, failed }
   },
 
-  async PM_applyMatch() {
-    throw new Unsupported("The UXP build can't store the LUT in the ProMatch effect yet: Premiere's UXP API rejects that parameter.")
+  /**
+   * As host.jsx PM_applyMatch, through the effect's Link (build 13+): UXP
+   * can't set the LUT parameter, so the text goes to <data>/links/<link>.pmlut
+   * and Link is set to <link> on the selected clips (the effect added where
+   * missing) and on every clip already using match `id`. The effect renders
+   * the file, and copies it into its LUT parameter when Link changes, if
+   * Premiere tells it (the panel checks effect.log: linkCopied).
+   */
+  async PM_applyMatch(a: { id: number; lut: string }) {
+    const id = Math.round(Number(a.id))
+    if (!(id > 0)) throw new Error('Bad match id.')
+    if (!a.lut) throw new Error('No LUT to apply.')
+    const { project, seq } = await context()
+    const names: string[] = await ppro.VideoFilterFactory.getMatchNames()
+    const matchName = names.find((n) => n.includes(EFFECT_MATCH))
+    if (!matchName) return { missingEffect: true, clips: [] }
+    const tracks = await videoTracks(seq)
+    const pos = ticksOf(await seq.getPlayerPosition())
+    const sel = await selectedVideo(tracks)
+    const existing = await clipsWithMatch(tracks, id)
+    if (!sel.length && !existing.length) throw new Error("Select the target camera's clip(s) in the Timeline first.")
+
+    const link = await writeLink(a.lut)
+
+    // Targets: the selection and the clips already on this match, once each.
+    const targets: Array<Clip & { start: number }> = []
+    for (const c of [...sel, ...existing]) {
+      const start = ticksOf(await c.item.getStartTime())
+      if (!targets.some((t) => t.track === c.track && t.start === start)) targets.push({ ...c, start })
+    }
+    const fresh = async (c: Clip & { start: number }) => {
+      const items: any[] = (await tracks.get(c.track)).getTrackItems(ppro.Constants.TrackItemType.CLIP, false) ?? []
+      for (const item of items) if (ticksOf(await item.getStartTime()) === c.start) return item
+      throw new Error(`${c.name} moved`)
+    }
+
+    const clips = []
+    const failed: string[] = []
+    for (const c of targets) {
+      try {
+        let comps = await components(await fresh(c))
+        let added = false
+        if (!comps.some((x) => x.matchName.includes(EFFECT_MATCH))) {
+          const comp = await ppro.VideoFilterFactory.createComponent(matchName)
+          const chain = await (await fresh(c)).getComponentChain()
+          if (!transact(project, 'ProMatch: add the effect', () => [chain.createAppendComponentAction(comp)])) throw new Error('not added')
+          added = true
+          comps = await components(await fresh(c))
+        }
+        const fx = comps.find((x) => x.matchName.includes(EFFECT_MATCH))!
+        const item = await fresh(c)
+        const chain = await item.getComponentChain()
+        const linkIndex = paramIndex(chain.getComponentAtIndex(fx.index), 'Link')
+        let previousId = 0
+        let lutNote: string | null = null
+        if (linkIndex < 0) {
+          lutNote = 'this ProMatch effect has no Link (build 13+): restart Premiere after updating ProMatch'
+        } else {
+          previousId = await matchIdOfLink(Number(plain(await chain.getComponentAtIndex(fx.index).getParam(linkIndex).getValueAtTime(tickTime(await clipTime(item, pos))))))
+          await setParams(project, item, 'ProMatch: apply match', [[fx.index, linkIndex, link]])
+        }
+        clips.push({
+          name: c.name,
+          track: c.track + 1,
+          added,
+          previousId,
+          embedded: false,
+          linked: linkIndex >= 0,
+          lutNote,
+          before: effectNames(comps.slice(0, fx.index)),
+          effects: effectNames(comps),
+          colorMode: comps.some((x) => x.matchName === COLOR_MODE_MATCH),
+        })
+      } catch {
+        failed.push(c.name)
+      }
+    }
+    return { missingEffect: false, link, clips, failed }
   },
 
   async PM_refreshEffectControls() {

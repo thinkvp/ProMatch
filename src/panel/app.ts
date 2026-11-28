@@ -1928,19 +1928,15 @@ Captured in ${setupName(colour)} colour management` : ''}`
       }
       // The effect's LUT button browses this folder (native lut_engine.cpp lutFolder).
       await files.writeText(files.join(files.dataDir(), 'lut-folder.txt'), folder.dir)
-      // The UXP build can't store the LUT in the effect yet (spikes/SPIKES.md
-      // U4), and calibration goes through the same parameter: hand over the .cube.
-      if (host.platform === 'uxp') {
-        const via = this.premiere >= 27 ? 'a Color Mode LUT operation' : 'Lumetri'
-        log(`UXP build: saved ${fileName}. The ProMatch effect can't be set from UXP yet, so apply it with ${via}.`, 'warn')
-        this.showLumetriSteps(p, folder.withProject, `<b>This UXP build can't put the match on clips yet</b>, so apply it with ${via}:`)
-        return
-      }
       let effectText = toEmbeddedText(lut, id, this.lutName)
       // Colour-managed sequence: the effect sees working-space values.
       let calNote: string | null = null
       let calWarn: string | null = null
-      if (colour && needsCalibration(colour)) {
+      // The UXP build can't calibrate yet (no clip geometry or pattern capture).
+      if (colour && needsCalibration(colour) && host.platform === 'uxp') {
+        log(`UXP build: ${setupName(colour)} needs calibration, which the UXP build can't do yet; applied as for Rec.709.`, 'warn')
+        calWarn = `${escapeHtml(setupName(colour))} needs calibrating, which this UXP build can't do yet, so the match was applied as for Rec.709 and may look off in this sequence.`
+      } else if (colour && needsCalibration(colour)) {
         const key = setupKey(colour)
         const saved = await this.calibrations()
         // Measured afresh after each new target capture (another clip, or
@@ -2008,7 +2004,8 @@ Captured in ${setupName(colour)} colour management` : ''}`
         (r.failed?.length ? `; could not reach: ${r.failed.join(', ')}` : ''))
       const warnings: string[] = []
       if (calWarn) warnings.push(calWarn)
-      const loose = r.clips.filter((c) => !c.embedded)
+      // UXP: linked, the effect copies the LUT in itself (checked below).
+      const loose = r.clips.filter((c) => !c.embedded && !c.linked)
       if (loose.length) {
         log(`LUT not stored in the effect on ${loose.map((c) => `${c.name} (${c.lutNote})`).join(', ')}.`, 'warn')
         warnings.push(`The LUT could not be stored in the effect on ${loose.map((c) => escapeHtml(c.name)).join(', ')}, so it is not matched. Is the ProMatch effect up to date (build 7)?`)
@@ -2041,10 +2038,34 @@ Captured in ${setupName(colour)} colour management` : ''}`
       )
       this.renderProgress()
       this.renderHint()
+      if (r.link && r.clips.some((c) => c.linked)) void this.checkLinkCopied(r.link)
     } catch (e) {
       log(`Apply: ${(e as Error).message}`, 'error')
       this.showResult(`<div class="er-title">Not applied</div><p class="small">${escapeHtml((e as Error).message)}</p>`, 'warn')
     }
+  }
+
+  /**
+   * UXP build: the effect renders the link file, and copies it into its own
+   * LUT parameter when Premiere tells it Link changed (native ProMatch.cpp
+   * UserChangedParam), which is what makes the project carry the LUT. Say
+   * which happened, from the effect's log.
+   */
+  private async checkLinkCopied(link: number): Promise<void> {
+    const logFile = files.join(files.dataDir(), 'effect.log')
+    const copied = new RegExp(`Link ${link}: copied into the LUT parameter`)
+    for (let i = 0; i < 6; i++) {
+      await new Promise((res) => setTimeout(res, 500))
+      try {
+        if (copied.test((await files.readText(logFile)).slice(-20000))) {
+          log(`Link ${link}: the effect stored the LUT in itself, so the project carries it.`)
+          return
+        }
+      } catch {
+        // No log yet.
+      }
+    }
+    log(`Link ${link}: the effect renders the LUT from ProMatch's data folder (links) but hasn't stored it in itself, so on another computer the clips need that folder.`, 'warn')
   }
 
   private showLumetriSteps(p: string, withProject: boolean, intro: string): void {
