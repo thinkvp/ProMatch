@@ -154,5 +154,21 @@ webview.addEventListener('loadstop', () => {
   sendTheme(true)
 })
 webview.addEventListener('loaderror', (e: any) => dlog(`webview loaderror ${e?.code ?? ''} ${e?.message ?? ''}`))
+// Developer probe (premiere.ts PM_probe): runs at load when
+// <data>/uxp-probe-request exists, and writes <data>/uxp-probe.json.
+void (async () => {
+  try {
+    const env = (await fileOps.env()) as { appData: string; platform: string }
+    const sep = env.platform === 'darwin' ? '/' : '\\'
+    const dir = `${env.appData}${sep}ProMatch`
+    if (!(await fileOps.stat(`${dir}${sep}uxp-probe-request`))) return
+    await fileOps.remove(`${dir}${sep}uxp-probe-request`)
+    const report = await premiereOps.PM_probe()
+    await fileOps.writeText(`${dir}${sep}uxp-probe.json`, JSON.stringify(report, null, 1))
+    dlog('probe written')
+  } catch (e) {
+    dlog(`probe failed: ${(e as Error)?.message ?? e}`)
+  }
+})()
 dlog(`host.js loaded; webview ${webview ? webview.tagName : 'missing'}, postMessage ${typeof webview?.postMessage}`)
 setInterval(() => sendTheme(), 2000)

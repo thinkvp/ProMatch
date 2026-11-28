@@ -1909,6 +1909,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
         log(`Could not read the sequence's colour settings (${(e as Error).message}); applying for Rec.709.`, 'warn')
         return null
       })
+      // UXP build: the colour setup comes from the saved project (host.ts sequenceColour).
+      if (colour?.stale) log(`Sequence ${colour.sequence} isn't in the saved project yet, so ProMatch takes its colour setup as Rec. 709. Save the project if it uses another one.`, 'warn')
+      else if (colour?.fromProject) log(`Colour setup of ${colour.sequence} as last saved: ${setupName(colour)}. Save the project after changing it.`)
       const stale = colour ? ROLES.filter((role) => this.frames[role]?.colour && setupKey(this.frames[role]!.colour!) !== setupKey(colour)) : []
       if (colour && stale.length) {
         const was = this.frames[stale[0]]!.colour!
@@ -1938,11 +1941,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
       // Colour-managed sequence: the effect sees working-space values.
       let calNote: string | null = null
       let calWarn: string | null = null
-      // The UXP build can't calibrate yet (no clip geometry or pattern capture).
-      if (colour && needsCalibration(colour) && host.platform === 'uxp') {
-        log(`UXP build: ${setupName(colour)} needs calibration, which the UXP build can't do yet; applied as for Rec.709.`, 'warn')
-        calWarn = `${escapeHtml(setupName(colour))} needs calibrating, which this UXP build can't do yet, so the match was applied as for Rec.709 and may look off in this sequence.`
-      } else if (colour && needsCalibration(colour)) {
+      if (colour && needsCalibration(colour)) {
         const key = setupKey(colour)
         const saved = await this.calibrations()
         // Measured afresh after each new target capture (another clip, or

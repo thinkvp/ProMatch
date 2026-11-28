@@ -377,6 +377,112 @@ async function clipsWithMatch(tracks: Tracks, id: number): Promise<Clip[]> {
   return out
 }
 
+// ------------------------------------------------------------ calibration
+
+/** "1:1", "2:1" or "1.0" as a number, else 1 (host.jsx _pmAspect). */
+function aspect(v: unknown): number {
+  const s = String(v)
+  const m = /^\s*([\d.]+)\s*[:/]\s*([\d.]+)\s*$/.exec(s)
+  const r = m ? Number(m[1]) / Number(m[2]) : Number(s)
+  return r > 0.1 && r < 10 ? r : 1
+}
+
+/** The clip's media frame size from its project metadata (host.jsx _pmMediaSize), or null. */
+async function mediaSize(item: any): Promise<{ width: number; height: number; par: number } | null> {
+  try {
+    const pi = await item.getProjectItem()
+    const m = /VideoInfo>\s*(\d+)\s*x\s*(\d+)\s*(?:\(([\d.]+)\))?/.exec(String(await ppro.Metadata.getProjectMetadata(pi)))
+    if (!m) return null
+    let par = m[3] ? Number(m[3]) : 1
+    try {
+      par = Number(await ppro.ClipProjectItem.cast(pi).getFootageInterpretation().then((f: any) => f.getPixelAspectRatio())) || par
+    } catch {
+      // Keep the metadata's.
+    }
+    return { width: Number(m[1]), height: Number(m[2]), par: par > 0.1 && par < 10 ? par : 1 }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The clip calibration reads the pattern from (host.jsx _pmPatternClip):
+ * the topmost clip under the playhead that shows it, even on a hidden track
+ * (selected, or its ProMatch links match `id`), else the topmost visible
+ * one with `pattern` false.
+ */
+async function patternClip(tracks: Tracks, pos: number, id: number): Promise<(Clip & { pattern: boolean }) | null> {
+  for (let t = tracks.count - 1; t >= 0; t--) {
+    const c = await clipAt(await tracks.get(t), pos, t)
+    if (!c) continue
+    if (await c.item.getIsSelected()) return { ...c, pattern: true }
+    if (id && (await linkedMatchOf(c.item)) === id) return { ...c, pattern: true }
+  }
+  const top = await topClip(tracks, pos)
+  return top ? { ...top, pattern: false } : null
+}
+
+/** The match ID a clip's ProMatch links (0 if none). */
+async function linkedMatchOf(item: any): Promise<number> {
+  const chain = await item.getComponentChain()
+  for (let k = 0; k < chain.getComponentCount(); k++) {
+    const comp = chain.getComponentAtIndex(k)
+    if (!String(await comp.getMatchName()).includes(EFFECT_MATCH)) continue
+    const li = paramIndex(comp, 'Link')
+    if (li < 0) return 0
+    const at = tickTime(ticksOf(await item.getInPoint()))
+    return matchIdOfLink(Number(plain(await chain.getComponentAtIndex(k).getParam(li).getValueAtTime(at))))
+  }
+  return 0
+}
+
+/**
+ * As host.jsx PM_captureFrame `pattern`: the clip showing the pattern with
+ * the tracks above it hidden and its own shown, otherwise as the Program
+ * Monitor shows it.
+ */
+async function capturePattern(seq: any, base: string, id: number): Promise<Record<string, any>> {
+  const time = await seq.getPlayerPosition()
+  const pos = ticksOf(time)
+  const size = await seq.getFrameSize()
+  const width = Math.round(Number(size.width))
+  const height = Math.round(Number(size.height))
+  const tracks = await videoTracks(seq)
+  const pick = await patternClip(tracks, pos, id)
+  const info: Record<string, any> = { timecode: await timecode(seq, time), sequence: String(seq.name), width, height, clip: pick ? await clipInfo(pick, pos) : null }
+  if (!pick || !pick.pattern) {
+    if (info.clip) info.clip.pattern = false
+    await exportFrame(seq, time, base, width, height)
+    return info
+  }
+  const changed: Array<{ track: number; muted: boolean; n: number }> = []
+  try {
+    for (let t = pick.track + 1; t < tracks.count; t++) {
+      if (!(await (await tracks.get(t)).isMuted()) && (await clipAt(await tracks.get(t), pos, t))) {
+        await (await tracks.get(t)).setMute(true)
+        changed.push({ track: t, muted: false, n: t + 1 })
+      }
+    }
+    if (await (await tracks.get(pick.track)).isMuted()) {
+      await (await tracks.get(pick.track)).setMute(false)
+      changed.push({ track: pick.track, muted: true, n: pick.track + 1 })
+    }
+    await waitForFile(await exportFrame(seq, time, base, width, height), 15000)
+  } finally {
+    for (let j = changed.length - 1; j >= 0; j--) {
+      try {
+        await (await tracks.get(changed[j].track)).setMute(changed[j].muted)
+      } catch {
+        // Reported through `hidden`.
+      }
+    }
+  }
+  info.clip.hidden = changed.filter((c) => !c.muted).map((c) => c.n)
+  info.clip.shown = changed.length > 0 && changed[changed.length - 1].muted
+  info.clip.pattern = true
+  return info
+}
+
 // ---------------------------------------------------------- entry points
 
 export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
@@ -405,8 +511,8 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
    * the export, all put back after it.
    */
   async PM_captureFrame(a: { path: string; raw?: boolean; pattern?: number }) {
-    if (a.pattern) throw new Unsupported('Calibration is not in the UXP build yet.')
     const { project, seq } = await context()
+    if (a.pattern) return capturePattern(seq, a.path, Math.round(Number(a.pattern)))
     const time = await seq.getPlayerPosition()
     const pos = ticksOf(time)
     const size = await seq.getFrameSize()
@@ -540,6 +646,8 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     if (!sel.length && !existing.length) throw new Error("Select the target camera's clip(s) in the Timeline first.")
 
     const link = await writeLink(a.lut)
+    // The calibration pattern's text carries no ID: remember whose it is.
+    linkIds.set(link, id)
 
     // Targets: the selection and the clips already on this match, once each.
     const targets: Array<Clip & { start: number }> = []
@@ -620,6 +728,11 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     return items.length
   },
 
+  /**
+   * What UXP knows of the colour setup: linear compositing, live. The
+   * working space and the other switches come from the saved .prproj on the
+   * panel's side (host.ts sequenceColour), found by this GUID.
+   */
   async PM_sequenceColour() {
     const { seq } = await context()
     let linear = false
@@ -628,11 +741,18 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     } catch {
       linear = false
     }
-    // UXP doesn't expose the working colour space yet: report Rec.709, which
-    // is what the UXP build applies for (it has no calibration).
+    let guid: string | null = null
+    try {
+      const g = seq.guid
+      guid = g ? String(typeof g.toString === 'function' ? g.toString() : g) : null
+      if (guid && !/^[0-9a-f-]{20,}$/i.test(guid)) guid = null
+    } catch {
+      guid = null
+    }
     return {
       sequence: String(seq.name),
-      working: { name: 'Rec. 709', isSceneReferred: false, primaries: 1, transfer: 1, matrix: 0 },
+      guid,
+      working: { name: 'Rec. 709', isSceneReferred: false, primaries: 0, transfer: 0, matrix: 0 },
       autoToneMap: false,
       gamutCompression: false,
       linearComposite: linear,
@@ -644,8 +764,70 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     return null
   },
 
-  async PM_clipGeometry() {
-    throw new Unsupported('Calibration is not in the UXP build yet.')
+  /**
+   * As host.jsx PM_clipGeometry: how the clip that will show match `id`'s
+   * pattern sits in the sequence frame. Media size from the clip's project
+   * metadata (VideoInfo, as host.jsx); Scale to Frame Size has no UXP getter,
+   * so scaleToFrame is null and the panel tries both placements.
+   */
+  async PM_clipGeometry(a: { id?: number }) {
+    const { seq } = await context()
+    const size = await seq.getFrameSize()
+    let par = 1
+    try {
+      par = aspect(await (await seq.getSettings()).getVideoPixelAspectRatio())
+    } catch {
+      par = 1
+    }
+    const out: Record<string, unknown> = {
+      sequence: { width: Math.round(Number(size.width)), height: Math.round(Number(size.height)), par },
+      clip: null,
+      media: null,
+      motion: null,
+      scaleToFrame: null,
+    }
+    const tracks = await videoTracks(seq)
+    const pos = ticksOf(await seq.getPlayerPosition())
+    const pick = a.id ? await patternClip(tracks, pos, Math.round(Number(a.id))) : await topClip(tracks, pos)
+    if (!pick) return out
+    out.clip = { name: pick.name, track: pick.track + 1 }
+    const item = await refind(tracks, pick, pos)
+    out.media = await mediaSize(item)
+    try {
+      const at = tickTime(await clipTime(item, pos))
+      const chain = await item.getComponentChain()
+      for (let k = 0; k < chain.getComponentCount(); k++) {
+        const comp = chain.getComponentAtIndex(k)
+        if ((await comp.getMatchName()) !== 'AE.ADBE Motion') continue
+        // By index: the uniform-scale switch has no name in UXP (26.3), and
+        // other languages name the rest differently.
+        const value = async (index: number) => plain(await comp.getParam(index).getValueAtTime(at))
+        const point = (v: any, w: number, h: number): [number, number] => {
+          const x = Number(v?.x ?? v?.[0])
+          const y = Number(v?.y ?? v?.[1])
+          // ExtendScript gives fractions of the frame; pixels are taken as such.
+          return Math.abs(x) > 2 || Math.abs(y) > 2 ? [x / w, y / h] : [x, y]
+        }
+        const seqW = Number(size.width) || 1
+        const seqH = Number(size.height) || 1
+        const md = out.media as { width: number; height: number } | null
+        const crop: number[] = []
+        for (let c = 7; c <= 10; c++) crop.push(k >= 0 && comp.getParamCount() > c ? Number(await value(c)) || 0 : 0)
+        out.motion = {
+          position: point(await value(0), seqW, seqH),
+          scale: Number(await value(1)),
+          scaleWidth: Number(await value(2)),
+          uniform: String(await value(3)) === 'true',
+          rotation: Number(await value(4)),
+          anchor: point(await value(5), md?.width || seqW, md?.height || seqH),
+          crop,
+        }
+        break
+      }
+    } catch {
+      out.motion = null
+    }
+    return out
   },
 
   /** Developer dump: components and parameter names, no values (reading some parameter types crashes Premiere). */
@@ -662,6 +844,126 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
       comps.push({ index: i, name: String(await c.getDisplayName()), matchName: String(await c.getMatchName()), props })
     }
     return { clip: sel[0].name, components: comps }
+  },
+
+  /**
+   * Developer probe: what the colour, media and Motion objects offer in this
+   * Premiere, with the values of their plain getters (get*, is*, has*
+   * taking no arguments). Never touches effect parameters other than Motion's.
+   */
+  async PM_probe() {
+    const methods = (o: any): string[] => {
+      const out = new Set<string>()
+      for (let p = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) out.add(k)
+      return [...out].filter((k) => k !== 'constructor')
+    }
+    const plainValue = (v: any): any => {
+      if (v === null || v === undefined || typeof v !== 'object') return v
+      if (Array.isArray(v)) return v.slice(0, 8).map(plainValue)
+      const o: Record<string, unknown> = {}
+      for (const k of Object.keys(v).slice(0, 20)) {
+        const x = v[k]
+        o[k] = typeof x === 'object' ? (x === null ? null : '[object]') : typeof x === 'function' ? '[fn]' : x
+      }
+      return { keys: o, methods: methods(v).slice(0, 40) }
+    }
+    const getters = async (o: any, depth = 1): Promise<Record<string, unknown>> => {
+      const out: Record<string, unknown> = { _methods: methods(o) }
+      if (!o) return out
+      for (const k of methods(o)) {
+        if (!/^(get|is|has)/.test(k) || typeof o[k] !== 'function' || o[k].length !== 0) continue
+        try {
+          const v = await Promise.race([o[k](), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000))])
+          out[k] = depth > 0 && v && typeof v === 'object' && !Array.isArray(v) ? await getters(v, depth - 1) : plainValue(v)
+        } catch (e) {
+          out[k] = `threw ${(e as Error).message}`
+        }
+      }
+      return out
+    }
+    const report: Record<string, unknown> = {}
+    const { project, seq } = await context()
+    const statics = (c: any) => (c ? Object.getOwnPropertyNames(c).filter((k) => typeof c[k] === 'function') : 'none')
+    report.metadataStatics = statics(ppro.Metadata)
+    report.appPreferenceStatics = statics(ppro.AppPreference)
+    report.propertiesStatics = statics(ppro.Properties)
+    report.sequenceUtilsStatics = statics(ppro.SequenceUtils)
+    report.preferenceKeys = ppro.Constants?.PreferenceKey ? Object.keys(ppro.Constants.PreferenceKey) : 'none'
+    const tryCall = async (label: string, fn: () => any) => {
+      try {
+        const v = await fn()
+        report[label] = typeof v === 'string' ? v.slice(0, 6000) : v && typeof v === 'object' ? JSON.stringify(v).slice(0, 2000) : v
+      } catch (e) {
+        report[label] = `threw ${(e as Error).message}`
+      }
+    }
+    await tryCall('appPrefDisplayCm', () => ppro.AppPreference.getValue('BE.Prefs.DisplayColorSpace.EnableDisplayColorManagement'))
+    try {
+      const seqItem = await seq.getProjectItem()
+      await tryCall('seqProjectMetadata', () => ppro.Metadata.getProjectMetadata(seqItem))
+      await tryCall('seqXMPMetadata', () => ppro.Metadata.getXMPMetadata(seqItem))
+      const props = await ppro.Properties.getProperties(seq)
+      for (const k of ['MZ.Sequence.WorkingColorSpace', 'WorkingColorSpace', 'MZ.Sequence.ColorSpace', 'colorSpace']) {
+        await tryCall(`seqProp ${k}`, () => (props.hasValue(k) ? props.getValue(k) : '(none)'))
+      }
+    } catch (e) {
+      report.seqMeta = `threw ${(e as Error).message}`
+    }
+    try {
+      report.sequenceSettings = await getters(await seq.getSettings())
+    } catch (e) {
+      report.sequenceSettings = `threw ${(e as Error).message}`
+    }
+    try {
+      report.projectColorSettings = await getters(await project.getColorSettings())
+    } catch (e) {
+      report.projectColorSettings = `threw ${(e as Error).message}`
+    }
+    const tracks = await videoTracks(seq)
+    const pos = ticksOf(await seq.getPlayerPosition())
+    const top = await topClip(tracks, pos)
+    if (top) {
+      report.clip = top.name
+      try {
+        const pi = await top.item.getProjectItem()
+        const cpi = ppro.ClipProjectItem.cast(pi)
+        report.clipProjectItem = Object.keys(await getters(cpi)).length
+        await tryCall('clipProjectMetadata', () => ppro.Metadata.getProjectMetadata(pi))
+        try {
+          report.media = await getters(await cpi.getMedia())
+        } catch (e) {
+          report.media = `threw ${(e as Error).message}`
+        }
+        try {
+          report.footage = await getters(await cpi.getFootageInterpretation())
+        } catch (e) {
+          report.footage = `threw ${(e as Error).message}`
+        }
+      } catch (e) {
+        report.clipProjectItem = `threw ${(e as Error).message}`
+      }
+      try {
+        const chain = await top.item.getComponentChain()
+        const at = tickTime(await clipTime(top.item, pos))
+        for (let i = 0; i < chain.getComponentCount(); i++) {
+          const comp = chain.getComponentAtIndex(i)
+          if ((await comp.getMatchName()) !== 'AE.ADBE Motion') continue
+          const params: Record<string, unknown> = {}
+          for (let p = 0; p < comp.getParamCount(); p++) {
+            const param = comp.getParam(p)
+            try {
+              params[`${p} ${param.displayName}`] = { value: plainValue(await param.getValueAtTime(at)), keyed: param.isTimeVarying() }
+            } catch (e) {
+              params[`${p} ${param.displayName}`] = `threw ${(e as Error).message}`
+            }
+          }
+          report.motion = params
+        }
+      } catch (e) {
+        report.motion = `threw ${(e as Error).message}`
+      }
+    }
+    return report
   },
 
   async PM_trySetLut() {

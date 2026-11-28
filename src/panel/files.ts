@@ -11,6 +11,8 @@
  * (join, basename…) and the data folder's path stay synchronous: they need
  * only the platform and home folder, which init() reads once at start-up.
  */
+import type { ColourSetup } from '../core/calibrate.ts'
+import { sequenceColourFromProject } from '../core/prproj.ts'
 import { call, inUxp } from './bridge.ts'
 
 /** What the backend says about where things are. */
@@ -398,7 +400,26 @@ export async function premiereDisplayColourManagement(major: number): Promise<bo
 /** Premiere's Viewer Gamma when the project has never changed it. */
 export const DEFAULT_VIEWER_GAMMA = 2.4
 
-let gammaCache: { path: string; mtime: number; gamma: number } | null = null
+let projectCache: { path: string; mtime: number; xml: string } | null = null
+
+/** The .prproj's XML (gunzipped), re-read only when the file changes. Throws if it can't be read. */
+async function projectXml(projectPath: string): Promise<string> {
+  const t = await mtime(projectPath)
+  if (projectCache && projectCache.path === projectPath && projectCache.mtime === t) return projectCache.xml
+  let bytes = await readBytes(projectPath)
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzip(bytes)
+  projectCache = { path: projectPath, mtime: t, xml: new TextDecoder().decode(bytes) }
+  return projectCache.xml
+}
+
+/**
+ * A sequence's colour setup as the project was last saved (core/prproj.ts),
+ * for the UXP build, whose API doesn't have it. null when the file doesn't
+ * have the sequence (never saved since it was made).
+ */
+export async function projectSequenceColour(projectPath: string, guid: string | null, name: string | null): Promise<ColourSetup | null> {
+  return sequenceColourFromProject(await projectXml(projectPath), guid, name)
+}
 
 /**
  * The project's Viewer Gamma (1.96, 2.2 or 2.4) as last saved: scripting
@@ -408,14 +429,8 @@ let gammaCache: { path: string; mtime: number; gamma: number } | null = null
  * has no sdrGamma), so a missing key means 2.4. Throws if the file can't be read.
  */
 export async function projectViewerGamma(projectPath: string): Promise<number> {
-  const t = await mtime(projectPath)
-  if (gammaCache && gammaCache.path === projectPath && gammaCache.mtime === t) return gammaCache.gamma
-  let bytes = await readBytes(projectPath)
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzip(bytes)
-  const m = /"sdrGamma"\s*:\s*(\d+)/.exec(new TextDecoder().decode(bytes))
-  const gamma = m ? Number(m[1]) / 100 : DEFAULT_VIEWER_GAMMA
-  gammaCache = { path: projectPath, mtime: t, gamma }
-  return gamma
+  const m = /"sdrGamma"\s*:\s*(\d+)/.exec(await projectXml(projectPath))
+  return m ? Number(m[1]) / 100 : DEFAULT_VIEWER_GAMMA
 }
 
 /** Chromium's own gunzip (CEP's Chromium 99 and UXP's WebView both have it). */

@@ -14,6 +14,7 @@
 
 import type { ClipGeometry, ColourSetup } from '../core/calibrate.ts'
 import * as bridge from './bridge.ts'
+import * as files from './files.ts'
 
 interface CSInterfaceLike {
   evalScript(script: string, callback: (result: string) => void): void
@@ -221,7 +222,20 @@ export interface SequenceColour extends ColourSetup {
   sequence: string
 }
 
-export const sequenceColour = () => call<SequenceColour>('PM_sequenceColour')
+/**
+ * The active sequence's colour setup. The UXP build's API only has linear
+ * compositing, so the rest comes from the saved .prproj (files.ts
+ * projectSequenceColour): `fromProject` says so, `stale` that the sequence
+ * isn't in the file yet (Rec. 709 assumed).
+ */
+export async function sequenceColour(): Promise<SequenceColour & { fromProject?: boolean; stale?: boolean }> {
+  const live = await call<SequenceColour & { guid?: string | null }>('PM_sequenceColour')
+  if (platform !== 'uxp') return live
+  const path = (await projectInfo()).path
+  const saved = path ? await files.projectSequenceColour(path, live.guid ?? null, live.sequence).catch(() => null) : null
+  if (!saved) return { ...live, stale: true }
+  return { ...saved, sequence: live.sequence, linearComposite: live.linearComposite, fromProject: true }
+}
 /** Premiere's Display Color Management preference as it is now; null when it can't be read. */
 export const displayColourManagement = () => call<boolean | null>('PM_displayColourManagement')
 /** How the clip that will show match `id`'s calibration pattern sits in the sequence frame (PM_clipGeometry). */

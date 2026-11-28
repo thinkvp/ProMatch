@@ -20,6 +20,7 @@ import type { FaceMesh } from '../src/core/faces.ts'
 import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
 import { type ClipGeometry, PROBE_N, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
+import { sequenceColourFromProject } from '../src/core/prproj.ts'
 import { captureFitTests } from './capture-fit.ts'
 import { cameraB } from './synthetic.ts'
 
@@ -663,6 +664,44 @@ function heldOutError(opts: MatchOptions, train: Vec3[], test: Vec3[], cam: (c: 
   const share = isolate(px, pl, { luma: [40, 60] }, out)
   check('  ...a luma band keeps only that brightness, and greys the rest by their own luma', share === 0.25 && out[8] === 128 && out[12] === Math.round(pl.y[3] * 2.55), `share ${share}`)
   check('  ...grey pixels never fall in a hue range', !inQualifier({ hue: [0, 359] }, pl.y[2], pl.hue[2], pl.sat[2]))
+}
+
+{
+  // Colour setup from a saved .prproj (UXP build): shapes as Premiere 26.3 writes them.
+  const group = (id: number, inner: string) => `<VideoTrackGroup ObjectID="${id}" ClassID="x" Version="13">
+		<TrackGroup Version="1"></TrackGroup>
+${inner}
+	</VideoTrackGroup>`
+  const seq = (guid: string, name: string, ref: number) =>
+    `<Sequence ObjectUID="${guid}" ClassID="y" Version="11">
+		<Name>${name}</Name>
+		<TrackGroups Version="1">
+			<TrackGroup Version="1" Index="0">
+				<First>{a}</First>
+				<Second ObjectRef="${ref}"/>
+			</TrackGroup>
+		</TrackGroups>
+	</Sequence>`
+  const aces = group(122, [
+    '		<ColorManagementSettings>{"colorAwareEffectsEnabled":1,"enableLogColorManagement":1,"graphicsWhiteLuminance":203}</ColorManagementSettings>',
+    '		<AllowLinearCompositing>false</AllowLinearCompositing>',
+    '		<WorkingColorSpaceConfiguration>{"workingSpaceConfigVersion":1,"workingSpaceID":"ACEScct","workingSpaceIsLinearized":0}</WorkingColorSpaceConfiguration>',
+    '		<WorkingColorSpace>{"baseColorProfile":{"colorProfileName":"ACEScct"},"baseProfileType":1}</WorkingColorSpace>',
+    '		<AutoInputGamutCompressionEnabled>true</AutoInputGamutCompressionEnabled>',
+  ].join('\n'))
+  const rec = group(127, [
+    '		<ColorManagementSettings>{"autoToneMapEnabled":true,"enableLogColorManagement":1,"graphicsWhiteLuminance":203}</ColorManagementSettings>',
+    '		<OutputColorSpace>{"baseColorProfile":{"colorProfileName":"BT.709,8-bit,Display-Referred"},"baseProfileType":1}</OutputColorSpace>',
+    '		<AllowLinearCompositing>true</AllowLinearCompositing>',
+  ].join('\n'))
+  const xml = `<PremiereData>${seq('7CF79840-aaaa', 'Sequence 01', 122)}${seq('42731dfd-bbbb', 'Interview &amp; B-roll', 127)}${aces}${rec}</PremiereData>`
+  const a = sequenceColourFromProject(xml, '7cf79840-AAAA')
+  check('prproj colour: an ACEScct sequence is scene-referred, its switches read', !!a && a.working.name === 'ACEScct' && a.working.isSceneReferred && a.gamutCompression && !a.autoToneMap && !a.linearComposite, JSON.stringify(a))
+  const r = sequenceColourFromProject(xml, '42731dfd-bbbb')
+  check('  ...no WorkingColorSpace means Rec. 709, with tone mapping and linear compositing', !!r && r.working.name === 'Rec. 709' && !r.working.isSceneReferred && r.autoToneMap && r.linearComposite && !r.gamutCompression, JSON.stringify(r))
+  check('  ...found by name when the GUID is not (entities in names too)', sequenceColourFromProject(xml, null, 'Interview & B-roll')?.working.name === 'Rec. 709')
+  check('  ...and null for a sequence the file does not have', sequenceColourFromProject(xml, 'nope', 'Nope') === null)
+  check('  ...ACEScct needs calibrating, plain Rec. 709 does not', needsCalibration(a!) && !needsCalibration({ ...r!, linearComposite: false }))
 }
 
 captureFitTests(check)
