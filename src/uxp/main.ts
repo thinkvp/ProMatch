@@ -19,27 +19,40 @@ const webview = document.getElementById('panel') as any
 
 /*
  * A trace of the bridge in the data folder (uxp-host.log), readable without
- * UXP Developer Tools: the plugin's console is only there.
+ * UXP Developer Tools, whose console is the only other place to look. Off
+ * unless <data>/uxp-trace exists (checked at load): it rewrites the file as
+ * the panel polls.
  */
 const trace: string[] = []
 let traceTimer: ReturnType<typeof setTimeout> | null = null
+let tracing: boolean | null = null // null until the flag file has been checked
+let traceDir = ''
 function dlog(msg: string): void {
+  if (tracing === false) return
   trace.push(`${new Date().toISOString()} ${msg}`)
   if (trace.length > 400) trace.splice(0, trace.length - 400)
-  if (traceTimer) return
+  if (tracing === null || traceTimer) return
   traceTimer = setTimeout(async () => {
     traceTimer = null
     try {
-      const env = (await fileOps.env()) as { appData: string }
-      const sep = env.appData.includes('/') ? '/' : '\\'
-      const dir = `${env.appData}${sep}ProMatch`
-      await fileOps.mkdirp(dir)
-      await fileOps.writeText(`${dir}${sep}uxp-host.log`, `${trace.join('\n')}\n`)
+      await fileOps.writeText(traceDir + 'uxp-host.log', `${trace.join('\n')}\n`)
     } catch {
       // Tracing must never break the bridge.
     }
   }, 300)
 }
+void (async () => {
+  try {
+    const env = (await fileOps.env()) as { appData: string; platform: string }
+    const sep = env.platform === 'darwin' ? '/' : '\\'
+    traceDir = `${env.appData}${sep}ProMatch${sep}`
+    tracing = !!(await fileOps.stat(traceDir + 'uxp-trace'))
+  } catch {
+    tracing = false
+  }
+  if (!tracing) trace.length = 0
+  else dlog('tracing (uxp-trace exists)')
+})()
 
 function send(msg: unknown): void {
   const text = JSON.stringify(msg)

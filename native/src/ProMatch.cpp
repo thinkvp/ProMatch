@@ -529,13 +529,8 @@ static bool ReadSeq(PF_InData* in_data, PF_Handle h, long& link, std::string* te
     return ok;
 }
 
-static size_t SeqSize(PF_InData* in_data, PF_Handle h) {
-    return h ? size_t(PF_GET_HANDLE_SIZE(h)) : 0;
-}
-
 static PF_Err SequenceSetup(PF_InData* in_data, PF_OutData* out_data) {
     out_data->sequence_data = NewSeq(in_data, 0, std::string());
-    pm::logLine("Seq SETUP");
     return PF_Err_NONE;
 }
 
@@ -546,7 +541,6 @@ static PF_Err GetFlattenedSequenceData(PF_InData* in_data, PF_OutData* out_data)
     std::string text;
     ReadSeq(in_data, h, link, &text);
     out_data->sequence_data = NewSeq(in_data, link, text);
-    pm::logLine("Seq GET_FLATTENED: %zu bytes, link %ld", SeqSize(in_data, out_data->sequence_data), link);
     return PF_Err_NONE;
 }
 
@@ -558,7 +552,6 @@ static PF_Err SequenceResetup(PF_InData* in_data, PF_OutData* out_data) {
     long link = 0;
     std::string text;
     const bool ours = ReadSeq(in_data, h, link, &text);
-    pm::logLine("Seq RESETUP: %zu bytes, ours %d, link %ld", SeqSize(in_data, h), (int)ours, link);
     if (ours && link > 0 && !text.empty() && pm::linkedText(link).empty()) {
         const bool ok = pm::writeLinkedText(link, text);
         pm::logLine("Link %ld: restored its file from the project (%zu chars) -> %s", link, text.size(), ok ? "ok" : "FAILED");
@@ -568,7 +561,6 @@ static PF_Err SequenceResetup(PF_InData* in_data, PF_OutData* out_data) {
 }
 
 static PF_Err SequenceFlatten(PF_InData* in_data, PF_OutData* out_data) {
-    pm::logLine("Seq FLATTEN: %zu bytes", SeqSize(in_data, in_data->sequence_data));
     out_data->sequence_data = in_data->sequence_data;  // already flat
     return PF_Err_NONE;
 }
