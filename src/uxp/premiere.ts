@@ -599,9 +599,8 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
 
   /**
    * Deselect and reselect the selected clips, as host.jsx does: Premiere then
-   * sends the effect UPDATE_PARAMS_UI, where it relabels its LUT button and
-   * keeps the linked LUT in its sequence data (native ProMatch.cpp
-   * StoreLinkInSequence), which is how the project carries the LUT.
+   * sends the effect UPDATE_PARAMS_UI, where it relabels its LUT button with
+   * the new LUT's name.
    */
   async PM_refreshEffectControls() {
     const { seq } = await context()

@@ -26,6 +26,7 @@
     const PANEL = '/dist-uxp/panel/'
     const HOME = 'C:\\Users\\harness'
     const disk = new Map() // path -> { b64, mtime }
+    const PROJECT = 'D:\\Harness\\harness.prproj'
     const calls = []
     let captures = 0
 
@@ -56,7 +57,8 @@
     const fixture = async (name) => toB64(new Uint8Array(await (await fetch(`/fixtures/${name}`)).arrayBuffer()))
     const hostOps = {
       PM_ping: () => ({ app: 'Premiere Pro', version: '26.3.2 (harness)', hasActiveSequence: true, sequence: 'HARNESS' }),
-      PM_projectInfo: () => ({ name: 'harness.prproj', path: null }),
+      // A saved project, so LUTs and links go beside it (ProMatch LUTs\\Links).
+      PM_projectInfo: () => ({ name: 'harness.prproj', path: PROJECT }),
       PM_captureFrame: async (a) => {
         const source = captures++ % 2 === 0
         put(`${a.path}.png`, await fixture(source ? 'camA-source.png' : 'camB-target.png'))
@@ -102,6 +104,7 @@
       html = html.replace('<head>', `<head>${stub}`).replace(/(href|src)="(css|dist|vendor)\//g, `$1="${PANEL}$2/`)
       frame.srcdoc = html
     }
+    put(PROJECT, btoa('not a real project'))
     window.harness = { disk, calls, reload: load }
     load()
   </script>

@@ -59,7 +59,7 @@ captures the two fixtures.
 | Capture (camera alone) | **Works** | **Pixel-identical** to the CEP capture of the same playhead (0 of 2,073,600 pixels differ). Hides the tracks above, switches ProMatch's Amount off and puts both back, as in CEP. Each change adds undo steps |
 | Auto (OpenCV, face models) | **Works** | In the WebView, through a script tag; 22 pairs in ~1.5 s |
 | Edit LUT request → open match | **Works** in the harness | The panel watches `edit-request.json`. `bringToFront` asks the plugin (`pluginManager…showPanel`), not tried in Premiere |
-| Apply | **Works** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. **The project doesn't carry the LUT yet**: sequence data keeps only the first match applied (below), so another computer needs the link files |
+| Apply | **Works** | Through the effect's **Link** (effect build 13+, below): adds the effect where missing, updates every clip already on the match, and the effect renders the link file. Another computer gets the LUT through **link files kept beside the project** (`ProMatch LUTs\Links`), which the panel copies in when it opens the project there (below) |
 | Calibration (ACEScct etc.) | **No** | Needs clip geometry and the pattern capture in UXP (Apply's link would carry the pattern) |
 | Fit the whole clip for a capture (16:9 in 9:16) | **No** | No UXP getter for Scale to Frame Size; captures show the clip as framed |
 | Sequence colour setup | **Partial** | Linear compositing only. Working space, tone mapping and gamut compression aren't in UXP yet, so frames are labelled Rec. 709 |
@@ -100,17 +100,28 @@ dropped (build 14). What works instead:
   (`SEQUENCE_RESETUP`). If the link file is missing, it writes it back (tested: link files moved
   away, project reopened, `Link 3031510: restored its file from the project -> ok`).
 
-So the restore itself works (and on another computer a clip only picks it up once Effect Controls
-has shown it, because render instances never see sequence data). But a project only carries the
-first match applied to each clip, which makes this unusable as it stands. What's left:
+So the restore itself works, but a project only carries the first match applied to each clip.
+Build 19 stores nothing; it only restores files for projects builds 16–18 saved.
 
-- Write sequence data where Premiere accepts it: `SEQUENCE_RESETUP` (the instance Effect Controls
-  opens) has no parameters, but the UI instance could leave the current link in a table keyed by
-  the filter instance ID (`PF_UtilitySuite` `GetFilterInstanceID`) for it to pick up. Speculative.
-- **Link files beside the project** (`ProMatch LUTs\Links`, which already travels with the
-  `.prproj`), copied into AppData by the panel when it opens the project on another computer.
-  Deterministic, and it doesn't depend on Premiere's handling of sequence data, but the panel must
-  run there once.
+**What carries it instead: link files beside the project (panel, both builds).** After a UXP
+Apply the panel copies the new link file to `ProMatch LUTs\Links` beside the `.prproj`
+(`keepLinkWithProject`), the folder that already holds the LUT copies and Matches and travels with
+the project. Whenever either build's panel connects, or gets focus (another project may be open),
+it copies that folder's link files the data folder lacks into `%APPDATA%\ProMatch\links`
+(`syncLinks`). The effect renders them: the CPU path on its next frame, the GPU path too from
+build 18, which looks again while its link file is missing.
+
+Tested in Premiere 26.3.2 (effect build 18): Apply wrote `D:\OneEighty Test\ProMatch LUTs\Links\8775456.pmlut`.
+The data folder's links were removed and the project reopened: the clip first rendered its old
+stored LUT (`embedded … id=9294909`). The open panel copied the link in, and the next render was the
+match (`link=8775456 linked … id=6167843`).
+
+Limits:
+- On another computer the panel has to run once with the project open (a docked panel does).
+- A project never saved has no `ProMatch LUTs` beside it. Its link goes to
+  `Documents\ProMatch LUTs\Links` and the panel says to move it.
+- Link files pile up, one per Apply (about 290 KB). Old ones may still be in use (undo, other
+  sequences), so nothing deletes them yet.
 
 Re-run U4 on each Premiere release as well: if Adobe adds arbitrary-data parameters to UXP, none
 of this is needed.

@@ -487,14 +487,13 @@ static PF_Err CopyLinkIn(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
 }
 
 // ----------------------------------------------------- sequence data
-// Build 16+: the effect carries its linked LUT in its sequence data, which
-// Premiere saves with the project, so a project opened on a computer without
-// the link file still renders it: SEQUENCE_RESETUP writes the file back.
-// Flat bytes (build 17 declares them as needing flattening anyway, so
-// Premiere goes through the flatten calls), "PMSQ1 <link>\n<text>", so no flattening is needed. Written
-// only by UI selectors (render clones get no sequence data), on
-// UPDATE_PARAMS_UI: Effect Controls showing the clip, which the panel
-// triggers after Apply by reselecting the clips.
+// Builds 16-18 kept the linked LUT in the effect's sequence data, which
+// Premiere saves with the project, and wrote a missing link file back from
+// it on SEQUENCE_RESETUP. Premiere kept only the first store, though (later
+// ones from UPDATE_PARAMS_UI never reach the saved copy, docs/UXP.md), so
+// build 19 stores nothing: the panel keeps link files beside the project
+// instead. What's left restores files for projects those builds saved.
+// Flat bytes, "PMSQ1 <link>" + newline + the text.
 
 static const char kSeqMagic[] = "PMSQ1 ";
 
@@ -580,27 +579,6 @@ static PF_Err SequenceSetdown(PF_InData* in_data, PF_OutData* out_data) {
     return PF_Err_NONE;
 }
 
-// Keep the linked LUT (or none) in sequence data, where Premiere saves it.
-static void StoreLinkInSequence(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], const char* why) {
-    const long link = LinkOf(params);
-    const std::string text = link > 0 ? pm::linkedText(link) : std::string();
-    if (link > 0 && text.empty()) return;  // no file here: keep what the project carries
-    long had = 0;
-    std::string hadText;
-    PF_Handle h = in_data->sequence_data;
-    if (ReadSeq(in_data, h, had, &hadText) && had == link && hadText == text) return;
-    // Always a new handle: Premiere saves its own copy, which changes only
-    // when the effect hands over a new one. Writing in place reached the
-    // instance but not the saved project (tested build 17: it kept the first
-    // link stored). The old handle stays the host's: disposing it here
-    // could free one Premiere still uses.
-    h = NewSeq(in_data, link, text);
-    if (!h) return;
-    out_data->sequence_data = h;
-    out_data->out_flags |= PF_OutFlag_FORCE_RERENDER;
-    pm::logLine("Link %ld: kept in the effect's sequence data (%s, %zu chars)", link, why, text.size());
-}
-
 // Change LUT: load the chosen .cube into the LUT parameter. Edit LUT: ask the
 // panel for the match. Link (set by the UXP panel): copy the linked file into
 // the LUT parameter, so the project carries it to computers without the file.
@@ -612,7 +590,6 @@ static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Para
         return PF_Err_NONE;
     }
     if (extra && extra->param_index == PM_LINK) {
-        StoreLinkInSequence(in_data, out_data, params, "changed");
         return CopyLinkIn(in_data, out_data, params, "changed");
     }
     if (!extra || extra->param_index != PM_PICK) return PF_Err_NONE;
@@ -788,7 +765,6 @@ extern "C" DllExport PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutDat
             case PF_Cmd_USER_CHANGED_PARAM:
                 return UserChangedParam(in_data, out_data, params, reinterpret_cast<const PF_UserChangedParamExtra*>(extra));
             case PF_Cmd_UPDATE_PARAMS_UI:
-                StoreLinkInSequence(in_data, out_data, params, "update ui");
                 ShowLutName(in_data, params, "update");
                 return PF_Err_NONE;
             case PF_Cmd_SEQUENCE_SETUP:     return SequenceSetup(in_data, out_data);

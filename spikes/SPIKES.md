@@ -398,6 +398,10 @@ The port on the `uxp` branch (docs/UXP.md) answers some of the open questions:
   a missing link file from it (tested with the link files moved away). **But only the first
   store sticks** (made when the clip had none). Later stores from `UPDATE_PARAMS_UI` are never
   saved, whether written in place or handed over as a new handle (build 18).
+- **L3: link files beside the project (2026-11-28).** The panel keeps a copy of each link file in
+  `ProMatch LUTs\Links` and copies missing ones into the data folder when it opens a
+  project. Reopened without the data folder's links, the clip rendered the old stored LUT until
+  the panel synced, then the match (GPU, build 18). This is what the UXP build uses.
 
 ## Auto v3: more pairs and face landmarks (2026-10-25)
 

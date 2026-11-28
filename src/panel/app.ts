@@ -599,7 +599,10 @@ export class App {
     // Back from Premiere's Preferences (or a saved project): pick up Display
     // Color Management and the Viewer Gamma as they are now.
     window.addEventListener('focus', () => {
-      if (this.premiere) void this.refreshProjectGamma()
+      if (!this.premiere) return
+      void this.refreshProjectGamma()
+      // Another project may be open now: bring in its link files.
+      void this.lutFolder().then((f) => this.syncLinks(f))
     })
     this.applyViewerGamma()
 
@@ -747,7 +750,10 @@ export class App {
       status.className = 'status ok'
       log(`Connected to ${info.app} ${info.version}${info.sequence ? ` — sequence "${info.sequence}"` : ''}`)
       // The effect's Change LUT browses this project's LUT folder.
-      void this.lutFolder().then((f) => files.writeText(files.join(files.dataDir(), 'lut-folder.txt'), f.dir))
+      void this.lutFolder().then(async (f) => {
+        await files.writeText(files.join(files.dataDir(), 'lut-folder.txt'), f.dir)
+        await this.syncLinks(f)
+      })
       void this.refreshProjectGamma()
     } catch (e) {
       status.textContent = 'Host script failed'
@@ -2038,7 +2044,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
       )
       this.renderProgress()
       this.renderHint()
-      if (r.link && r.clips.some((c) => c.linked)) void this.checkLinkCopied(r.link)
+      if (r.link && r.clips.some((c) => c.linked)) await this.keepLinkWithProject(r.link, folder)
     } catch (e) {
       log(`Apply: ${(e as Error).message}`, 'error')
       this.showResult(`<div class="er-title">Not applied</div><p class="small">${escapeHtml((e as Error).message)}</p>`, 'warn')
@@ -2046,27 +2052,49 @@ Captured in ${setupName(colour)} colour management` : ''}`
   }
 
   /**
-   * UXP build: the effect renders the link file, and keeps it in its sequence
-   * data when Effect Controls shows the clip (refreshEffectControls reselects
-   * them after Apply; native ProMatch.cpp StoreLinkInSequence). Premiere
-   * saves that with the project, so it carries the LUT. Say which happened,
-   * from the effect's log.
+   * UXP build: the effect renders <data>/links/<link>.pmlut (effect build
+   * 13+), which only this computer has. A copy goes beside the project, in
+   * ProMatch LUTs\Links, which travels with the .prproj like the LUT copies
+   * and Matches; the panel copies it back into the data folder on any
+   * computer that opens the project (syncLinks). The project itself can't
+   * carry it: UXP can't set the effect's LUT parameter, and the effect's
+   * sequence data keeps only its first store (docs/UXP.md).
    */
-  private async checkLinkCopied(link: number): Promise<void> {
-    const logFile = files.join(files.dataDir(), 'effect.log')
-    const copied = new RegExp(`Link ${link}: (copied into the LUT parameter|kept in the effect's sequence data)`)
-    for (let i = 0; i < 8; i++) {
-      await new Promise((res) => setTimeout(res, 500))
+  private async keepLinkWithProject(link: number, folder: { dir: string; withProject: boolean }): Promise<void> {
+    const name = `${link}.pmlut`
+    try {
+      const dir = await files.ensureDir(files.join(folder.dir, 'Links'))
+      await files.copyFile(files.join(files.dataDir(), 'links', name), files.join(dir, name))
+      if (folder.withProject) log(`Link ${link}: kept beside the project too (${files.join(folder.dir, 'Links')}), so the match shows on other computers once ProMatch opens the project there.`)
+      else log(`Link ${link}: this project has never been saved, so its link went to ${dir}; move it to ProMatch LUTs\\Links beside the project once it is saved, or other computers won't show the match.`, 'warn')
+    } catch (e) {
+      log(`Link ${link}: could not keep it beside the project (${(e as Error).message}): other computers won't show this match.`, 'warn')
+    }
+  }
+
+  /**
+   * Copy the open project's link files (ProMatch LUTs\Links) into the data
+   * folder where the effect looks for them, those this computer lacks:
+   * a project made elsewhere then shows its matches here.
+   */
+  private async syncLinks(folder: { dir: string; withProject: boolean }): Promise<void> {
+    if (!files.available || !folder.withProject) return
+    const from = files.join(folder.dir, 'Links')
+    const names = (await files.listDir(from)).filter((n) => /^\d+\.pmlut$/.test(n))
+    if (!names.length) return
+    const to = await files.ensureDir(files.join(files.dataDir(), 'links'))
+    let copied = 0
+    for (const name of names) {
+      const dst = files.join(to, name)
+      if (await files.exists(dst)) continue
       try {
-        if (copied.test((await files.readText(logFile)).slice(-20000))) {
-          log(`Link ${link}: the effect stored the LUT in itself, so the project carries it.`)
-          return
-        }
-      } catch {
-        // No log yet.
+        await files.copyFile(files.join(from, name), dst)
+        copied++
+      } catch (e) {
+        log(`Could not copy the link ${name} from this project: ${(e as Error).message}`, 'warn')
       }
     }
-    log(`Link ${link}: the effect renders the LUT from ProMatch's data folder (links) but hasn't stored it in itself yet. Select the clip once so Effect Controls shows it (the project then carries the LUT), or on another computer the clips need that folder.`, 'warn')
+    if (copied) log(`Copied ${copied} link file(s) from this project's ProMatch LUTs\\Links, so its clips show their matches on this computer.`)
   }
 
   private showLumetriSteps(p: string, withProject: boolean, intro: string): void {
