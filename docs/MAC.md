@@ -36,6 +36,14 @@ sudo mkdir -p "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"
 and load the panel from `dist-uxp/` in UXP Developer Tools ([DEVELOPMENT.md](DEVELOPMENT.md)).
 Premiere loads new effects at start-up, so restart it after linking or updating the effect.
 
+A Mac set up before 0.4 also has the CEP panel linked into the user folder by `npm run link`.
+The installer and uninstaller don't touch it (they handle `/Library` only), so remove the link
+once, or Premiere keeps listing the old panel under Window ▸ Extensions:
+
+```bash
+rm "$HOME/Library/Application Support/Adobe/CEP/extensions/ProMatch"
+```
+
 ### Checks
 
 - `npx tsx scripts/native-check.ts <frame.png> <lut.cube>`: the C++ engine against the
