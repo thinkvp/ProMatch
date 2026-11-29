@@ -93,6 +93,28 @@ removes the old panel and adds the uninstaller), then run the uninstaller. Or, i
 sudo rm -rf "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" "/Library/Application Support/Adobe/CEP/extensions/ProMatch" "/Library/Application Support/ProMatch" "/Applications/ProMatch" && sudo pkgutil --forget com.promatch.pkg
 ```
 
+## Upgrading from 0.3.x (the CEP panel)
+
+Up to 0.3.2 the panel was a CEP extension, under **Window ▸ Extensions ▸ ProMatch**. From 0.4.0
+it's a UXP plugin, under **Window ▸ UXP Plugins ▸ ProMatch**, because Adobe is retiring CEP.
+
+- Close Premiere Pro and Media Encoder and run the 0.4 installer over the old version; there's no
+  need to uninstall first. It removes the CEP panel and installs the UXP one with the updated
+  effect.
+- 0.4 needs **Premiere Pro 25.6 or later**. On an older Premiere, stay on
+  [0.3.2](https://github.com/thinkvp/ProMatch/releases/tag/v0.3.2).
+- A saved workspace that had the old panel docked shows an empty panel in its place: close it,
+  open Window ▸ UXP Plugins ▸ ProMatch and dock that.
+- Your last session, calibrations and saved matches carry over, and clips already matched keep
+  their match.
+- To remove the old panel by hand instead (Premiere closed), delete its folder:
+  - Windows: `C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\ProMatch`
+  - macOS, in Terminal:
+
+    ```bash
+    sudo rm -rf "/Library/Application Support/Adobe/CEP/extensions/ProMatch"
+    ```
+
 ## Projects on other computers
 
 The match is stored inside the effect, so a project opens matched on any computer that has

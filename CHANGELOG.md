@@ -3,7 +3,27 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
-## Unreleased
+## 0.4.0
+
+**The panel is now a UXP plugin.** Adobe is retiring CEP, the technology ProMatch's panel was
+built on (off by default in Premiere from December 2028, removed in 2029), so the panel has moved
+to UXP, its replacement. It looks and works the same, and opens from **Window ▸ UXP Plugins ▸
+ProMatch** instead of Window ▸ Extensions.
+
+**Upgrading from 0.3.x:**
+- Close Premiere Pro and Media Encoder, and run the new installer over the old version. There's
+  no need to uninstall first: it removes the old CEP panel and installs the new one with the
+  updated effect. Then restart Premiere.
+- **Needs Premiere Pro 25.6 or later** (0.3.x worked back to 2021). On an older Premiere, stay on
+  [0.3.2](https://github.com/thinkvp/ProMatch/releases/tag/v0.3.2).
+- If a saved workspace had the old panel docked, it shows an empty panel there: close it, open
+  Window ▸ UXP Plugins ▸ ProMatch and dock that instead.
+- Your last session, calibrations and saved matches carry over, and clips already matched keep
+  their match (Edit LUT still opens it).
+- Not running the installer? Remove the old panel by hand with Premiere closed: on Windows the
+  folder `C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\ProMatch`; on a Mac
+  `/Library/Application Support/Adobe/CEP/extensions/ProMatch` (Terminal:
+  `sudo rm -rf "/Library/Application Support/Adobe/CEP/extensions/ProMatch"`).
 
 - **The installers install the UXP panel** with the effect, and remove the old CEP panel. The
   panel comes as a `.ccx`, which the installer adds through the Creative Cloud app's plugin

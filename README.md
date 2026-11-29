@@ -35,6 +35,8 @@ and run the installer:
 
 It installs the panel (a UXP plugin) and the ProMatch effect. Then open **Window ▸ UXP Plugins ▸
 ProMatch**. Details: [docs/INSTALL.md](docs/INSTALL.md).
+Upgrading from 0.3.x, which had a CEP panel? Run the new installer over it
+([upgrade notes](docs/INSTALL.md#upgrading-from-03x-the-cep-panel)).
 
 Needs Premiere Pro 25.6 or later, on Windows 10 or 11, or macOS 11 or later (Apple
 Silicon or Intel). The panel checks for new versions once a day and shows a banner when one is
