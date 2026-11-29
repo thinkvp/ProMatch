@@ -426,6 +426,11 @@ export class App {
       },
     })
     for (const b of el.querySelectorAll('[data-capture]')) b.addEventListener('click', () => this.capture(role))
+    for (const b of el.querySelectorAll<HTMLButtonElement>('[data-save-project]')) {
+      // UXP build: Premiere saves the project, so the capture reads it as it is now.
+      b.hidden = host.platform !== 'uxp'
+      b.addEventListener('click', () => void this.saveProject(b))
+    }
     for (const b of el.querySelectorAll('[data-open]')) {
       b.addEventListener('click', () => {
         this.openRole = role
@@ -435,6 +440,22 @@ export class App {
       })
     }
     return view
+  }
+
+  /** Save the project from the panel (the Save project button beside Capture). */
+  private async saveProject(button: HTMLButtonElement): Promise<void> {
+    const label = button.textContent
+    button.disabled = true
+    try {
+      const r = await host.saveProject()
+      log(`Saved ${r.name}.`)
+      button.textContent = 'Saved ✓'
+      setTimeout(() => (button.textContent = label), 1500)
+    } catch (e) {
+      log(`Could not save the project: ${(e as Error).message}`, 'warn')
+    } finally {
+      button.disabled = false
+    }
   }
 
   private bindControls(): void {

@@ -91,8 +91,9 @@
                             <div class="empty" data-empty>
                                 <svg class="empty-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h2.6l1.2-1.8h4.4l1.2 1.8H14v7.3H2z"/><circle cx="8" cy="9.1" r="2.3"/></svg>
                                 <p>Park the playhead on the camera you want to <b>match to</b>. If another camera is above it, select its clip.</p>
-                                <p class="save-note"><b>Save the project first</b> (<span data-save-key>Ctrl+S</span>): ProMatch reads each clip's colour space, LUTs and Color Mode from the saved file, so changes since the last save aren't seen.</p>
+                                <p class="save-note"><b>Save the project first</b> (<span data-save-key>Ctrl+S</span>, or the button): ProMatch reads each clip's colour space, LUTs and Color Mode from the saved file, so changes since the last save aren't seen.</p>
                                 <div class="empty-actions">
+                                    <button data-save-project data-needs-host hidden title="Save the project, so ProMatch reads each clip's colour space, LUTs and Color Mode as they are now">Save project</button>
                                     <button class="primary" data-capture>Capture frame</button>
                                     <button class="quiet" data-open>Open still…</button>
                                 </div>

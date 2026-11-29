@@ -648,6 +648,26 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     }
   },
 
+  /**
+   * Save the active project (the panel's Save project button): ProMatch
+   * reads clip settings from the saved file, so saving before a capture
+   * means it sees what's on screen. A project never saved has no file to
+   * save to: Premiere's own Save (Ctrl+S) asks where.
+   */
+  async PM_saveProject() {
+    const project = await ppro.Project.getActiveProject().catch(() => null)
+    if (!project) throw new Error('No project is open.')
+    if (!project.path) throw new Error("This project has never been saved: save it once in Premiere (File > Save), then ProMatch's button can save it.")
+    if (typeof project.save !== 'function') {
+      const methods = new Set<string>()
+      for (let p = project; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) methods.add(k)
+      throw new Unsupported(`This Premiere can't save the project from a plugin (its project offers: ${[...methods].filter((k) => k !== 'constructor').join(', ')}). Save it with Ctrl+S.`)
+    }
+    const ok = await project.save()
+    if (ok === false) throw new Error('Premiere did not save the project.')
+    return { name: String(project.name) }
+  },
+
   async PM_projectInfo() {
     const project = await ppro.Project.getActiveProject().catch(() => null)
     if (!project) return { name: null, path: null }

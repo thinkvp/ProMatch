@@ -5,6 +5,10 @@ the update check compares it with the version the panel was built with.
 
 ## Unreleased
 
+- **Save project button (UXP).** ProMatch reads each clip's colour space, LUTs and Color Mode
+  from the saved project, so changes not yet saved go unseen. A Save project button beside
+  Capture frame saves it from the panel, and the source pane, step hints and Capture tooltips
+  say to save first.
 - **Calibration looks closer where the picture is squeezed (effect build 21).** A log LUT in a
   Sequence Style over an ACEScct sequence fitted everything visible into a fifth of what the
   effect sees, so the 17-step test pattern and the 33-step LUT had a few steps across it and the

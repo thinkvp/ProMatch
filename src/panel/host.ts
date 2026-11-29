@@ -192,6 +192,8 @@ export async function diagnose(): Promise<string> {
 }
 
 export const projectInfo = () => call<{ name: string | null; path: string | null }>('PM_projectInfo')
+/** UXP build: save the active project (PM_saveProject), so captures read it as it is now. */
+export const saveProject = () => call<{ name: string }>('PM_saveProject')
 
 /**
  * UXP build: the active sequence's video clips as the project was last saved

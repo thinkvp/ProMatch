@@ -117,6 +117,16 @@ Both builds use this reader for what scripting can't see: the CEP panel matches 
 to the saved one in the panel (`host.ts` `fromProject`, by track and start), since CEP gets the
 media colour space live but not Lumetri's LUTs or Color Mode.
 
+### Saving before a capture
+
+What comes from the saved project is only as last saved, so the source pane has a **Save project**
+button beside Capture frame (`PM_saveProject`, `project.save()`), and the empty pane, step hints and
+Capture tooltips say to save first. Tracking unsaved changes from Premiere's project events was
+tried and rolled back (2026-11-29): in Premiere 27.0 `ProjectEvent.DIRTY` reaches a plugin only
+when listened for on the project (`EventManager.addEventListener(project, …)`), fires on every
+change and once after a save, and ProMatch's own captures fire it too; a tracker built on that
+didn't work in use.
+
 ### Premiere 27 Color Mode
 
 A Color Mode Effect is a `CompoundComponent` (scripting: `AE.ADBE CompoundComponent`, no
