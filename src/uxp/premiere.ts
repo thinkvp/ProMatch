@@ -386,9 +386,16 @@ async function clipInfo(c: Clip, pos: number, saved?: Saved | null): Promise<Rec
   } catch {
     vig = null
   }
+  let start: number | null = null
+  try {
+    start = ticksOf(await c.item.getStartTime())
+  } catch {
+    start = null
+  }
   return {
     name: c.name,
     track: c.track + 1,
+    start,
     multicam,
     effects: effectNames(comps),
     // UXP has no media colour space getter (CEP: projectItem.getColorSpace()):

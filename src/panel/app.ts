@@ -25,6 +25,8 @@ import {
 import { suggestFromMatches } from '../core/geo-auto.ts'
 import { type Calibration, type ClipGeometry, type ColourSetup, PROBE_N, type ProbePlacement, isIdentity, needsCalibration, probePlacement, probeText, readProbe, setupKey, setupName, workingLut } from '../core/calibrate.ts'
 import { type FracRect, cropBox, turnBack } from '../core/capture.ts'
+import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModeUnknown } from '../core/colormode.ts'
+import type { ColorModeOp } from '../core/prproj.ts'
 import { type Lut3D, applyLutToPixels, bakeLut, toCube, toEmbeddedText } from '../core/lut.ts'
 import {
   DEFAULT_OPTIONS,
@@ -834,7 +836,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
     if (!this.restoring && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
     if (!this.restoring && clip?.notSaved) log(this.notSaved()!.replace(/<[^>]+>/g, ''), 'warn')
     if (!this.restoring && clip?.vignette) log(`The ${role} has a Lumetri vignette (amount ${clip.vignette.toFixed(2)}): see the hint.`, 'warn')
-    if (!this.restoring && role === 'target' && clip?.colorMode) log(this.colourModeGraded([clip.name]).replace(/<[^>]+>/g, ''), 'warn')
+    if (!this.restoring && role === 'target' && clip?.colorMode) {
+      const note = this.colourModeNote(clip)
+      if (note) log(note.text.replace(/<[^>]+>/g, ''), note.warn ? 'warn' : 'info')
+    }
     $('[data-empty]', el).hidden = true
     this.scheduleUpdate()
   }
@@ -846,44 +851,78 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * its contrast hits the limit and the colours can't follow. Null if fine.
    */
   private unconverted(): string | null {
-    const s = this.frames.source?.clip
-    const t = this.frames.target?.clip
-    if (!s?.effects || !t?.effects || !s.media?.sceneReferred || !t.media?.sceneReferred) return null
-    // Any effect counts as a conversion, except a Lumetri known (UXP build:
-    // from the saved project) to have no LUT: an empty one is still log.
-    const converted = (c: NonNullable<typeof s>): boolean => c.effects!.length - (c.luts ? (c.lumetri ?? 0) : 0) > 0 || !!c.luts?.length
-    const [has, bare, bareRole] = converted(s) && !converted(t) ? [s, t, 'target'] : !converted(s) && converted(t) ? [t, s, 'source'] : [null, null, '']
-    if (!has || !bare) return null
-    const file = (p: string) => escapeHtml(p.replace(/^.*[\\/]/, ''))
-    const lut = has.luts?.length ? file(has.luts[0]) : null
+    const seqOps = this.sequenceColorMode()
+    const check = checkLogConversion(this.frames.source?.clip, this.frames.target?.clip, seqOps)
+    if (!check) return null
+    // Its LUTs, saying where each is.
+    const where = (c: host.CaptureClip) => {
+      const luts = clipLuts(c)
+      const lum = luts.filter((l) => l.where === 'lumetri').map((l) => escapeHtml(l.name))
+      const cm = luts.filter((l) => l.where === 'colorMode').map((l) => escapeHtml(l.name))
+      return [lum.length ? `${lum.join(', ')} in its Lumetri Color` : '', cm.length ? `${cm.join(', ')} in its Color Mode Effect` : ''].filter(Boolean).join(' and ')
+    }
+    if (check.kind === 'twice') {
+      const c = this.frames[check.clip]!.clip!
+      const o = this.frames[check.other]!.clip!
+      const seqName = (this.frames.target?.colour as host.SequenceColour | undefined)?.sequence ?? 'The sequence'
+      return (
+        `<b>The ${check.clip} may be converted from log twice.</b> ${escapeHtml(seqName)}'s Color Mode Effect converts every clip (${check.sequenceLuts.map(escapeHtml).join(', ')}), ` +
+        `and ${escapeHtml(c.name)} also has ${where(c)}; ${escapeHtml(o.name)} has only the sequence's (as the project was last saved). ` +
+        `If that's a log conversion too, take it off ${escapeHtml(c.name)}, save the project and capture the ${check.clip} again.`
+      )
+    }
+    const has = this.frames[check.has]!.clip!
+    const bare = this.frames[check.bare]!.clip!
+    const lut = clipLuts(has)[0]
+    const bareEmpty = (bare.effects ?? []).length > 0 || (bare.colorModeOps?.length ?? 0) > 0
     return (
-      `<b>The ${bareRole} is still log.</b> ` +
-      (lut ? `${escapeHtml(has.name)} has ${has.luts!.map(file).join(', ')} in its Lumetri Color, ` : `${escapeHtml(has.name)} has ${escapeHtml(has.effects!.join(', '))} on it, `) +
-      (bare.effects!.length ? `${escapeHtml(bare.name)}'s Lumetri Color has no LUT (as the project was last saved)` : `${escapeHtml(bare.name)} has nothing`) +
+      `<b>The ${check.bare} is still log.</b> ` +
+      (lut ? `${escapeHtml(has.name)} has ${where(has)}, ` : `${escapeHtml(has.name)} has ${escapeHtml(has.effects!.join(', '))} on it, `) +
+      (bareEmpty ? `${escapeHtml(bare.name)} has no LUT (as the project was last saved)` : `${escapeHtml(bare.name)} has nothing`) +
       `, and both are ${escapeHtml(bare.media!.name)}. Give ${escapeHtml(bare.name)} the same conversion ` +
-      `(${lut ? `${lut} in Lumetri` : this.premiere >= 27 ? 'the same LUT, or the same colour setup' : 'e.g. the same LUT in Lumetri'}), ` +
-      `${bare.luts ? 'save the project, ' : ''}then capture the ${bareRole} again: ProMatch matches two cameras, it can't do the log conversion as well.`
+      `(${lut ? `${escapeHtml(lut.name)} in ${lut.where === 'colorMode' ? 'a Color Mode LUT operation' : 'Lumetri'}` : this.premiere >= 27 ? 'the same LUT, or the same colour setup' : 'e.g. the same LUT in Lumetri'}), ` +
+      `${bareEmpty ? 'save the project, ' : ''}then capture the ${check.bare} again: ProMatch matches two cameras, it can't do the log conversion as well.`
     )
   }
 
+  /** The sequence's own Color Mode operations, as when the frames were captured (target first). */
+  private sequenceColorMode(): ColorModeOp[] | null {
+    const of = (r: Role) => (this.frames[r]?.colour as host.SequenceColour | null | undefined)?.colorMode ?? null
+    return of('target') ?? of('source')
+  }
+
   /**
-   * Clips (`names`) that may be graded in Premiere 27's Color Mode. A grade
-   * renders after ProMatch (Effect Controls lists it last, and it can't be
-   * moved), but the capture already includes it: the match would map the
-   * graded target and then be graded again. Match first, grade on top.
-   *
-   * Scripting (DOM and QE) sees the Color Mode Effect but not its operations,
-   * nor whether they are toggled off (tested 27.0.0), and Premiere can leave
-   * an empty one on a clip. So it is said as "may", in the Log at capture and
-   * in the Apply result for the clips that still have one then, never as the
-   * hint, which would then hide the point hints for good.
+   * The target's Color Mode Effect (Premiere 27), said at capture. It renders
+   * after ProMatch (Effect Controls lists it last, and it can't be moved),
+   * and the capture includes it, so Apply measures through it (calibrates):
+   * the match then fits the target as its operations are now. Scripting sees
+   * the effect but not its operations; the saved project has them
+   * (core/prproj.ts), toggled off or not. Null when it has none that render.
    */
-  private colourModeGraded(names: string[]): string {
+  private colourModeNote(clip: host.CaptureClip): { text: string; warn: boolean } | null {
+    if (colorModeUnknown(clip))
+      return {
+        text: `<b>${escapeHtml(clip.name)} has a Color Mode Effect</b> that isn't in the saved project as it is now, so ProMatch can't see its operations. Apply measures through it anyway. Save the project and capture again to let ProMatch check them.`,
+        warn: true,
+      }
+    const ops = activeOps(clip.colorModeOps)
+    if (!ops.length) return null
+    return {
+      text: `${escapeHtml(clip.name)}'s Color Mode operations (${ops.map((o) => escapeHtml(o.name)).join(', ')}) render after ProMatch: Apply measures through them, so the match fits them as they are now. Change them later and capture the target again.`,
+      warn: false,
+    }
+  }
+
+  /**
+   * Applied clips other than the target with a Color Mode Effect now (as
+   * Apply found them): the match was measured through the target's, which
+   * may differ. Said as "may": scripting can't see their operations.
+   */
+  private otherGraded(names: string[]): string {
     const list = names.map(escapeHtml).join(', ')
     return (
-      `<b>${list} ${names.length === 1 ? 'has' : 'have'} a Color Mode Effect.</b> If it holds a grade, Premiere applies it after ProMatch, so if it was on when you captured, the match gets graded twice. ` +
-      `In Color mode, right-click each clip operation ▸ <b>Toggle Operation</b>, capture the target again and apply, then toggle them back on: the grade then sits on top of the match. ` +
-      `No operations, or already off when you captured? Then all is well (Premiere doesn't tell ProMatch, and can keep an empty one).`
+      `<b>${list} ${names.length === 1 ? 'has its own' : 'have their own'} Color Mode Effect.</b> The match was measured through the target's, so if ${names.length === 1 ? 'its operations differ' : 'theirs differ'}, ` +
+      `check ${names.length === 1 ? 'it' : 'them'} in the Program Monitor, or capture ${names.length === 1 ? 'it' : 'each'} as the target and apply separately.`
     )
   }
 
@@ -1971,8 +2010,19 @@ Captured in ${setupName(colour)} colour management` : ''}`
       // Colour-managed sequence: the effect sees working-space values.
       let calNote: string | null = null
       let calWarn: string | null = null
-      if (colour && needsCalibration(colour)) {
-        const key = setupKey(colour)
+      // Premiere 27: Color Mode operations after ProMatch (the sequence's, the
+      // target's) change what it shows too, so measure through them.
+      const target = this.frames.target?.clip ?? null
+      const cmAfter = !!colour && colorModeAfter(colour.colorMode, target)
+      if (colour && (needsCalibration(colour) || cmAfter)) {
+        const key = setupKey(colour) + colorModeKey(colour.colorMode, target)
+        const through = [
+          needsCalibration(colour) ? `${setupName(colour)} colour setup` : '',
+          activeOps(colour.colorMode).length ? `the sequence's Color Mode (${activeOps(colour.colorMode).map((o) => o.name).join(', ')})` : '',
+          target && colorModeUnknown(target) ? `${target.name}'s Color Mode Effect` : '',
+          target && activeOps(target.colorModeOps).length ? `${target.name}'s Color Mode (${activeOps(target.colorModeOps).map((o) => o.name).join(', ')})` : '',
+        ].filter(Boolean)
+        const what = through.join(' and ')
         const saved = await this.calibrations()
         // Measured afresh after each new target capture (another clip, or
         // something after the effect may have changed), else reused.
@@ -1992,7 +2042,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
           // Puts the effect on the clips too, showing the pattern for now.
           const probe = await host.applyMatch(id, probeText(PROBE_N, place))
           if (!probe.missingEffect) {
-            log(`Calibrating for ${setupName(colour)} (sequence ${colour.sequence}): reading the test pattern…`)
+            log(`Calibrating for ${what} (sequence ${colour.sequence}): reading the test pattern…`)
             if (geometry && place) log(`  ${describePlacement(geometry, place)}`)
             try {
               if (placeError) throw placeError
@@ -2000,25 +2050,25 @@ Captured in ${setupName(colour)} colour management` : ''}`
               saved[key] = cal
               await files.writeTextAtomic(files.join(files.dataDir(), 'calibration.json'), JSON.stringify(saved))
               this.recalibrate = false
-              log(`Calibrated for ${setupName(colour)}: pattern read ${(cal.fit * 100).toFixed(1)}% consistent${cal.flipped ? ' (upside down)' : ''}.`)
+              log(`Calibrated for ${what}: pattern read ${(cal.fit * 100).toFixed(1)}% consistent${cal.flipped ? ' (upside down)' : ''}.`)
             } catch (e) {
               log(`Calibration failed: ${(e as Error).message}`, 'error')
               cal = saved[key] ?? null
               calWarn = cal
-                ? `Could not calibrate afresh (${escapeHtml((e as Error).message)}), so the calibration measured earlier for ${escapeHtml(setupName(colour))} was used.`
-                : `Could not calibrate for ${escapeHtml(setupName(colour))}: ${escapeHtml((e as Error).message)}. The match was applied as for Rec.709, so it will look wrong in this sequence until it is calibrated: fix that and press <b>Apply</b> again.`
+                ? `Could not calibrate afresh (${escapeHtml((e as Error).message)}), so the calibration measured earlier for ${escapeHtml(what)} was used.`
+                : `Could not calibrate for ${escapeHtml(what)}: ${escapeHtml((e as Error).message)}. The match was applied as for Rec.709, so it will look wrong in this sequence until it is calibrated: fix that and press <b>Apply</b> again.`
             }
           }
         }
         if (cal && isIdentity(cal)) {
           // Premiere shows the effect's output as it is: the plain LUT is exact.
-          log(`${setupName(colour)}: the effect sees the picture as displayed, so the LUT is applied as is.`)
+          log(`${what}: the effect sees the picture as displayed, so the LUT is applied as is.`)
           cal = null
         }
         if (cal) {
           const t0 = performance.now()
           effectText = toEmbeddedText(workingLut(cal, (c) => applyModel(this.model, c), this.lutSize), id, this.lutName)
-          calNote = `Calibrated for this sequence's <b>${escapeHtml(setupName(colour))}</b> colour setup.`
+          calNote = `Calibrated for <b>${escapeHtml(what)}</b>.`
           log(`Working-space LUT for ${colour.working.name} baked in ${Math.round(performance.now() - t0)} ms.`)
         }
       }
@@ -2059,8 +2109,8 @@ Captured in ${setupName(colour)} colour management` : ''}`
         }
       }
       // As the clips are now, not as the target was at capture.
-      const graded = r.clips.filter((c) => c.colorMode).map((c) => c.name)
-      if (graded.length) warnings.push(this.colourModeGraded([...new Set(graded)]))
+      const graded = r.clips.filter((c) => c.colorMode && c.name !== captured?.name).map((c) => c.name)
+      if (graded.length) warnings.push(this.otherGraded([...new Set(graded)]))
       if (r.failed?.length) warnings.push(`Could not reach: ${r.failed.map(escapeHtml).join(', ')}.`)
       if (!folder.withProject) warnings.push('<b>This project has never been saved</b>, so its LUT copy went to Documents.')
       this.showResult(

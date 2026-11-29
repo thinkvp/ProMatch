@@ -13,7 +13,7 @@
  */
 import type { ColourSetup } from '../core/calibrate.ts'
 import { stripColourChunks } from '../core/png.ts'
-import { type SavedClip, sequenceClipsFromProject, sequenceColourFromProject } from '../core/prproj.ts'
+import { type ColorModeOp, type SavedClip, sequenceClipsFromProject, sequenceColorModeFromProject, sequenceColourFromProject } from '../core/prproj.ts'
 import { call, inUxp } from './bridge.ts'
 
 /** What the backend says about where things are. */
@@ -432,6 +432,11 @@ export async function projectSequenceColour(projectPath: string, guid: string | 
  */
 export async function projectSequenceClips(projectPath: string, guid: string | null, name: string | null): Promise<SavedClip[] | null> {
   return sequenceClipsFromProject(await projectXml(projectPath), guid, name)
+}
+
+/** The sequence's own Color Mode Effect's operations as last saved (Premiere 27), else null. */
+export async function projectSequenceColorMode(projectPath: string, guid: string | null, name: string | null): Promise<ColorModeOp[] | null> {
+  return sequenceColorModeFromProject(await projectXml(projectPath), guid, name)
 }
 
 /**

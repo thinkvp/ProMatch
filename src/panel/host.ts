@@ -13,7 +13,7 @@
  */
 
 import type { ClipGeometry, ColourSetup } from '../core/calibrate.ts'
-import type { SavedClip } from '../core/prproj.ts'
+import type { ColorModeOp, SavedClip } from '../core/prproj.ts'
 import * as bridge from './bridge.ts'
 import * as files from './files.ts'
 
@@ -37,17 +37,25 @@ export interface CaptureInfo {
 export interface CaptureClip {
   name: string
   track: number
+  /** Sequence ticks, to find it in the saved project. */
+  start?: number | null
   multicam: boolean
   /** Its effects in order (display names), without Opacity, Motion and ProMatch. */
   effects?: string[]
-  /** UXP build: how many of those are Lumetri Color. */
+  /** How many of those are Lumetri Color. */
   lumetri?: number
-  /** UXP build: the LUTs those Lumetris use, as last saved; null or absent when not known. */
+  /** The LUTs those Lumetris use, as last saved; null or absent when not known (not saved since a Lumetri came or went). */
   luts?: string[] | null
   /** Lumetri vignette amount when one is switched on, else null. */
   vignette?: number | null
   /** Has a Color Mode Effect (Premiere 27): rendered after ProMatch, opaque to scripting, and possibly empty. */
   colorMode?: boolean
+  /**
+   * That effect's operations, as last saved (core/prproj.ts): [] when it has
+   * none (or no effect at all), absent when not known (not in the saved
+   * project, or it had no Color Mode Effect then).
+   */
+  colorModeOps?: ColorModeOp[]
   /** The media's colour space; scene-referred = log or raw. UXP build: as last saved (`fromProject`), else null. */
   media?: { name: string; sceneReferred: boolean; fromProject?: boolean } | null
   /** UXP build: not in the saved project as it is now, so no media colour space or Scale to Frame Size. */
@@ -193,7 +201,6 @@ export const projectInfo = () => call<{ name: string | null; path: string | null
  * or when the project or the sequence isn't saved.
  */
 async function savedClips(): Promise<SavedClip[]> {
-  if (platform !== 'uxp') return []
   try {
     const path = (await projectInfo()).path
     if (!path) return []
@@ -205,7 +212,27 @@ async function savedClips(): Promise<SavedClip[]> {
 }
 
 /** The frame at the playhead: the camera's clip alone, without ProMatch (PM_captureFrame). */
-export const captureFrame = async (path: string) => call<CaptureInfo>('PM_captureFrame', { path, raw: true, saved: await savedClips() })
+export async function captureFrame(path: string): Promise<CaptureInfo> {
+  const saved = await savedClips()
+  const info = await call<CaptureInfo>('PM_captureFrame', { path, raw: true, saved: platform === 'uxp' ? saved : undefined })
+  if (info.clip) fromProject(info.clip, saved)
+  return info
+}
+
+/**
+ * What scripting can't see on a captured clip, from the saved project when
+ * it's there as it is now (same track and start): its Lumetris' LUTs (the
+ * UXP plugin fills them in itself) and its Color Mode operations.
+ */
+export function fromProject(clip: CaptureClip, saved: SavedClip[]): void {
+  if (!clip.colorMode) clip.colorModeOps = []
+  const s =
+    saved.find((x) => x.track === clip.track && clip.start != null && x.start === clip.start) ??
+    (saved.filter((x) => x.track === clip.track && x.name === clip.name).length === 1 ? saved.find((x) => x.track === clip.track && x.name === clip.name) : undefined)
+  if (!s) return
+  if (clip.luts === undefined && clip.lumetri !== undefined && s.lumetri === clip.lumetri) clip.luts = s.luts
+  if (clip.colorMode && s.colorMode) clip.colorModeOps = s.colorMode
+}
 /**
  * The frame at the playhead for calibration: the clip showing match `id`'s
  * test pattern with the tracks above it hidden, otherwise as the Program
@@ -247,6 +274,8 @@ export interface ApplyResult {
 
 export interface SequenceColour extends ColourSetup {
   sequence: string
+  /** Premiere 27: the sequence's own Color Mode Effect's operations, as last saved; null when none (or not known). */
+  colorMode?: ColorModeOp[] | null
 }
 
 /**
@@ -257,16 +286,18 @@ export interface SequenceColour extends ColourSetup {
  */
 export async function sequenceColour(): Promise<SequenceColour & { fromProject?: boolean; stale?: boolean }> {
   const live = await call<SequenceColour & { guid?: string | null }>('PM_sequenceColour')
-  if (platform !== 'uxp') return live
-  const path = (await projectInfo()).path
+  const path = (await projectInfo().catch(() => ({ path: '' }))).path
+  // Premiere 27: the sequence's own Color Mode Effect, as last saved (both builds).
+  const colorMode = path ? await files.projectSequenceColorMode(path, live.guid ?? null, live.sequence).catch(() => null) : null
+  if (platform !== 'uxp') return { ...live, colorMode }
   const saved = path ? await files.projectSequenceColour(path, live.guid ?? null, live.sequence).catch(() => null) : null
   if (!saved) return { ...live, stale: true }
-  return { ...saved, sequence: live.sequence, linearComposite: live.linearComposite, fromProject: true }
+  return { ...saved, sequence: live.sequence, linearComposite: live.linearComposite, fromProject: true, colorMode }
 }
 /** Premiere's Display Color Management preference as it is now; null when it can't be read. */
 export const displayColourManagement = () => call<boolean | null>('PM_displayColourManagement')
 /** How the clip that will show match `id`'s calibration pattern sits in the sequence frame (PM_clipGeometry). */
-export const clipGeometry = async (id: number) => call<ClipGeometry>('PM_clipGeometry', { id, saved: await savedClips() })
+export const clipGeometry = async (id: number) => call<ClipGeometry>('PM_clipGeometry', { id, saved: platform === 'uxp' ? await savedClips() : undefined })
 
 /** UXP build: every link the project's clips use (PM_linksInUse), for pruning old link files. */
 export const linksInUse = () => call<number[]>('PM_linksInUse')

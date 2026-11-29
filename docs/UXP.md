@@ -103,8 +103,30 @@ so as the hint, in red, until it's captured again (`notSaved`): without its medi
 The same reader gives each clip's Lumetri Color LUTs (Input LUT and Creative ▸ Look), from the
 base64 `<Lumetri>` settings in the effect's first parameter: `<LUT>"C:\…\x.cube"</LUT>`, `""` when
 none. The "still log" check counts any effect as a conversion except a Lumetri known to have no
-LUT, so log media with an empty Lumetri on one side and a LUT on the other is caught (CEP only sees
-"has effects"). The LUTs are used only while the clip has as many Lumetris as when last saved.
+LUT, so log media with an empty Lumetri on one side and a LUT on the other is caught. The LUTs
+are used only while the clip has as many Lumetris as when last saved.
+
+Both builds use this reader for what scripting can't see: the CEP panel matches its captured clip
+to the saved one in the panel (`host.ts` `fromProject`, by track and start), since CEP gets the
+media colour space live but not Lumetri's LUTs or Color Mode.
+
+### Premiere 27 Color Mode
+
+A Color Mode Effect is a `CompoundComponent` (scripting: `AE.ADBE CompoundComponent`, no
+parameters). In the file its own chain holds operations (`VideoFilterComponent`s: `AE.ADBE LUT
+Transform` named by its LUT in `InstanceName`, `AE.ADBE Color And Contrast`, …) and groups (more
+`CompoundComponent`s: "Adjust 1", "Sequence Style 1"). Toggle Operation is
+`<Color.ComponentMuteStateKey>` in the component's properties, on an operation or a group (seen
+`false` in 27.0.0; `true` taken as off). A clip's is in its track item's chain; the sequence's
+own is in the video track group's chain (`core/prproj.ts` `sequenceColorModeFromProject`) and
+renders over every clip.
+
+Both render after ProMatch and are in every capture, so a match made on the captured picture
+would land on other values. When operations that render are there (the sequence's, or the target
+clip's, or a target Color Mode Effect ProMatch can't see into), Apply calibrates through them like
+a colour-managed sequence (`core/colormode.ts`), keyed by those operations. A Color Mode LUT
+Transform counts as a log conversion; with a sequence LUT, a clip LUT on one side only is flagged
+as a possible second conversion.
 
 Object IDs aren't unique in the file: objects nested in a property block have their own, and one
 can come before the top-level object it shares an ID with (a bin `StringColumn` 120 ahead of

@@ -267,7 +267,16 @@ function _pmClipInfo(clip, t) {
     try {
         colorMode = _pmHasColorMode(clip);
     } catch (e4) {}
-    return { name: clip.name, track: t + 1, multicam: multicam, effects: _pmEffectNames(clip), media: media, vignette: vignette, colorMode: colorMode };
+    // Start (ticks) and Lumetri count: the panel finds the clip in the saved
+    // project by them, for what scripting can't see (Lumetri LUTs, Color Mode
+    // operations: core/prproj.ts).
+    var start = null;
+    try {
+        start = Number(clip.start.ticks);
+    } catch (e5) {}
+    var lumetri = 0;
+    for (var i = 0; i < clip.components.numItems; i++) if (String(clip.components[i].matchName) === "AE.ADBE Lumetri") lumetri++;
+    return { name: clip.name, track: t + 1, start: start, multicam: multicam, effects: _pmEffectNames(clip), lumetri: lumetri, media: media, vignette: vignette, colorMode: colorMode };
 }
 
 /** Topmost visible video clip under the playhead, as _pmClipInfo, else null. */

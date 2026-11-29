@@ -3,6 +3,22 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
+## Unreleased
+
+- **Premiere 27 Color Mode.** ProMatch now reads Color Mode from the saved project, since
+  scripting can't see inside it: each clip's operations (toggled off or not) and the sequence's
+  own Color Mode Effect, such as a Sequence Style that converts log for every clip.
+  - **Apply calibrates through it.** Color Mode renders after ProMatch, so a match made on the
+    captured picture used to land on different values. When the sequence's or the target's
+    operations change the picture, Apply now measures through them, as it does for colour
+    managed sequences.
+  - **The "still log" check counts a Color Mode LUT** as a conversion. When the sequence already
+    converts every clip, a LUT on one clip only is flagged as a possible second conversion.
+  - **The Color Mode note names the operations** that render after ProMatch, and says nothing
+    when there are none or all are toggled off (it used to warn whenever the effect was there).
+- **An empty Lumetri isn't a log conversion.** The "still log" check took any effect as one; it
+  now reads which LUTs each clip's Lumetri Color uses from the saved project.
+
 ## 0.3.2
 
 - **The frames match the Program Monitor with Display Color Management off too.** The panel

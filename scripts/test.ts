@@ -20,7 +20,8 @@ import type { FaceMesh } from '../src/core/faces.ts'
 import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
 import { type ClipGeometry, PROBE_N, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
-import { describeColourSpace, sequenceClipsFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
+import { type ColorModeOp, describeColourSpace, sequenceClipsFromProject, sequenceColorModeFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
+import { checkLogConversion, colorModeAfter, colorModeKey } from '../src/core/colormode.ts'
 import { stripColourChunks } from '../src/core/png.ts'
 import { captureFitTests } from './capture-fit.ts'
 import { cameraB } from './synthetic.ts'
@@ -733,19 +734,32 @@ ${override ? '		<IsColorSpacOverridden>true</IsColorSpacOverridden>\n' : ''}	</V
   const chain = (id: number, comps: number[]) => `	<VideoComponentChain ObjectID="${id}" ClassID="cc" Version="3"><ComponentChain Version="3"><Components Version="1">${comps.map((c, i) => `<Component Index="${i}" ObjectRef="${c}"/>`).join('')}</Components></ComponentChain></VideoComponentChain>`
   const filter = (id: number, match: string, param: number) => `	<VideoFilterComponent ObjectID="${id}" ClassID="f" Version="9"><Component Version="7"><Params Version="1"><Param Index="0" ObjectRef="${param}"/></Params><DisplayName>x</DisplayName></Component><MatchName>${match}</MatchName></VideoFilterComponent>`
   const blob = (id: number, text: string) => `	<ArbVideoComponentParam ObjectID="${id}" ClassID="a" Version="3"><ArbComponentParam Version="2"><Name>Blob</Name><StartKeyframeValue Encoding="base64">${Buffer.from(text).toString('base64')}</StartKeyframeValue></ArbComponentParam></ArbVideoComponentParam>`
+  // Premiere 27 Color Mode Effects: a CompoundComponent (no MatchName) whose chain holds operations and groups.
+  const compound = (id: number, chain: number, muted = false) => `	<CompoundComponent ObjectID="${id}" ClassID="cc" Version="1"><ComponentOwner Version="1"><Components ObjectRef="${chain}"/></ComponentOwner><Component Version="7"><Node Version="1"><Properties Version="1">${muted ? '<Color.ComponentMuteStateKey>true</Color.ComponentMuteStateKey>' : ''}</Properties></Node><ID>1</ID></Component><CompoundComponentType>65538</CompoundComponentType></CompoundComponent>`
+  const op = (id: number, match: string, display: string, instance?: string, muteKey?: boolean) => `	<VideoFilterComponent ObjectID="${id}" ClassID="f" Version="9"><Component Version="7"><Node Version="1"><Properties Version="1">${muteKey === undefined ? '' : `<Color.ComponentMuteStateKey>${muteKey}</Color.ComponentMuteStateKey>`}</Properties></Node><Params Version="1"></Params><ID>2</ID><DisplayName>${display}</DisplayName>${instance ? `<InstanceName>${instance}</InstanceName>` : ''}</Component><MatchName>${match}</MatchName></VideoFilterComponent>`
   // A nested object can carry a top-level object's ID, and come first (Premiere 26.3: a bin StringColumn 120 ahead of VideoTrackGroup 120).
   const xml = `<PremiereData>
 	<Project ObjectID="1" ClassID="p" Version="1"><Node Version="1"><Properties Version="1">
 					<StringColumn ObjectID="50" ClassID="sc" Version="1"><Column.Name>Content Credentials</Column.Name></StringColumn>
 				</Properties></Node></Project>
 	<Sequence ObjectUID="seq-1" ClassID="y" Version="12"><Name>Edit</Name><TrackGroups Version="1"><TrackGroup Version="1" Index="0"><First>{a}</First><Second ObjectRef="50"/></TrackGroup></TrackGroups></Sequence>
-	<VideoTrackGroup ObjectID="50" ClassID="g" Version="13"><TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="t-1"/><Track Index="1" ObjectURef="t-2"/></Tracks></TrackGroup></VideoTrackGroup>
+	<VideoTrackGroup ObjectID="50" ClassID="g" Version="13"><TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="t-1"/><Track Index="1" ObjectURef="t-2"/></Tracks></TrackGroup><ComponentOwner Version="1"><Components ObjectRef="74"/></ComponentOwner></VideoTrackGroup>
 ${track('t-1', [10])}
 ${track('t-2', [11, 12])}
 ${item(10, 20, null, 1000, 70)}
 ${item(11, 21, 100, 500, 71)}
 ${chain(70, [80, 81])}
-${chain(71, [82])}
+${chain(71, [82, 83])}
+${compound(83, 72)}
+${chain(72, [84, 85])}
+${op(84, 'AE.ADBE LUT Transform', 'LUT Transform', 'Creative &amp; Log')}
+${compound(85, 73, true)}
+${chain(73, [86])}
+${op(86, 'AE.ADBE Color And Contrast', 'Color And Contrast')}
+${chain(74, [87])}
+${compound(87, 75)}
+${chain(75, [88])}
+${op(88, 'AE.ADBE LUT Transform', 'LUT Transform', '1_SGamut3CineSLog3_To_LC-709', false)}
 ${filter(80, 'AE.ADBE Lumetri', 90)}
 ${filter(81, 'AE.ADBE Gaussian Blur 2', 91)}
 ${filter(82, 'AE.ADBE Lumetri', 92)}
@@ -776,6 +790,10 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
   check('  ...a nest has no media colour; names lose their entities', c.media === null && c.name === 'Title & logo')
   check('  ...Lumetri LUTs from its settings (empty and preset entries skipped), other effects not counted', a.lumetri === 1 && a.luts.length === 1 && a.luts[0].endsWith('\\1_SGamut3CineSLog3_To_LC-709.cube'), JSON.stringify([a.lumetri, a.luts]))
   check('  ...an untouched Lumetri has no LUT; no effects, no Lumetri', b.lumetri === 1 && !b.luts.length && c.lumetri === 0 && !c.luts.length)
+  check('  ...Color Mode operations in order, groups flattened, a LUT Transform by its LUT, a toggled-off group mutes its operations', JSON.stringify(b.colorMode) === JSON.stringify([{ name: 'Creative & Log', kind: 'AE.ADBE LUT Transform', lut: 'Creative & Log', muted: false }, { name: 'Color And Contrast', kind: 'AE.ADBE Color And Contrast', lut: null, muted: true }]), JSON.stringify(b.colorMode))
+  check('  ...no Color Mode Effect: null', a.colorMode === null && c.colorMode === null)
+  const seqCm = sequenceColorModeFromProject(xml, 'seq-1')
+  check("  ...the sequence's own Color Mode Effect, on its video track group", seqCm?.length === 1 && seqCm[0].lut === '1_SGamut3CineSLog3_To_LC-709' && !seqCm[0].muted && sequenceColorModeFromProject(xml, 'nope') === null, JSON.stringify(seqCm))
   check('  ...found by name too, null for a sequence the file does not have', sequenceClipsFromProject(xml, null, 'Edit')?.length === 3 && sequenceClipsFromProject(xml, 'nope', 'Nope') === null)
   const coded = describeColourSpace('1012,1001,1,Full,YCC,10-bit,Scene-Referred')
   const unknown = describeColourSpace('9,9,1,Full,YCC,10-bit,Scene-Referred')
@@ -802,6 +820,30 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
   }
   check('PNG colour chunks: cICP dropped, the rest kept in order', types(out) === 'IHDR,pHYs,IDAT,IEND' && out.length === png.length - 16, types(out))
   check('  ...a PNG without them, or not a PNG, comes back as is', stripColourChunks(out) === out && stripColourChunks(new Uint8Array([1, 2, 3])).length === 3)
+}
+
+{
+  // Color Mode (Premiere 27) and log conversions: what each frame had, and what renders after ProMatch.
+  const slog = { name: 'Sony S-Log3/S-Gamut3.Cine', sceneReferred: true }
+  const lutOp = (name: string, muted = false): ColorModeOp => ({ name, kind: 'AE.ADBE LUT Transform', lut: name, muted })
+  const grade: ColorModeOp = { name: 'Color And Contrast', kind: 'AE.ADBE Color And Contrast', lut: null, muted: false }
+  const lumLut = { name: 'A', effects: ['Lumetri Color'], lumetri: 1, luts: ['C:\\L\\x.cube'], colorMode: false, colorModeOps: [], media: slog }
+  const lumEmpty = { name: 'B', effects: ['Lumetri Color'], lumetri: 1, luts: [], colorMode: false, colorModeOps: [], media: slog }
+  const bare = { name: 'B', effects: [], colorMode: false, colorModeOps: [], media: slog }
+  const cmLut = { name: 'B', effects: [], colorMode: true, colorModeOps: [lutOp('x')], media: slog }
+  const cmLutOff = { name: 'B', effects: [], colorMode: true, colorModeOps: [lutOp('x', true)], media: slog }
+  const cmUnknown = { name: 'B', effects: [], colorMode: true, media: slog }
+  check('log check: a Lumetri LUT on one side, an empty Lumetri on the other: the other is still log', checkLogConversion(lumLut, lumEmpty, null)?.kind === 'unconverted' && (checkLogConversion(lumLut, lumEmpty, null) as { bare: string }).bare === 'target')
+  check('  ...a Color Mode LUT Transform is a conversion; one toggled off is not', checkLogConversion(lumLut, cmLut, null) === null && checkLogConversion(cmLut, bare, null)?.kind === 'unconverted' && checkLogConversion(lumLut, cmLutOff, null)?.kind === 'unconverted')
+  check('  ...a Color Mode Effect ProMatch cannot see into: no verdict', checkLogConversion(lumLut, cmUnknown, null) === null)
+  check('  ...Lumetri LUTs unknown (not saved since): any effect counts, as before', checkLogConversion(lumLut, { ...lumEmpty, luts: null }, null) === null)
+  const twice = checkLogConversion(lumLut, bare, [lutOp('seq')])
+  check('  ...the sequence converts: a clip LUT on one side only may be a second conversion', twice?.kind === 'twice' && (twice as { clip: string }).clip === 'source', JSON.stringify(twice))
+  check('  ...the sequence converts, neither or both clips have a LUT: fine; a toggled-off sequence LUT converts nothing', checkLogConversion(bare, bare, [lutOp('seq')]) === null && checkLogConversion(lumLut, cmLut, [lutOp('seq')]) === null && checkLogConversion(lumLut, bare, [lutOp('seq', true)])?.kind === 'unconverted')
+  check('  ...display-referred media: no check', checkLogConversion({ ...lumLut, media: { name: 'Rec. 709', sceneReferred: false } }, { ...bare, media: { name: 'Rec. 709', sceneReferred: false } }, null) === null)
+  check('Color Mode after ProMatch: the sequence\'s or the target\'s operations that render, or one ProMatch cannot see into', colorModeAfter([lutOp('seq')], bare) && colorModeAfter(null, cmLut) && colorModeAfter(null, cmUnknown) && colorModeAfter(null, { ...cmLut, colorModeOps: [grade] }))
+  check('  ...nothing, or everything toggled off: no calibration for it, and no key', !colorModeAfter(null, bare) && !colorModeAfter([lutOp('seq', true)], cmLutOff) && colorModeKey(null, bare) === '')
+  check('  ...calibrations measured through different Color Mode are kept apart', colorModeKey([lutOp('seq')], bare) !== colorModeKey([lutOp('seq2')], bare) && colorModeKey(null, cmLut) !== colorModeKey(null, { ...cmLut, colorModeOps: [grade] }))
 }
 
 captureFitTests(check)

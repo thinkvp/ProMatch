@@ -81,7 +81,24 @@ export interface SavedClip {
   lumetri: number
   /** The LUT files those Lumetris use (Basic Correction ▸ Input LUT and Creative ▸ Look), in order. */
   luts: string[]
+  /** Its Color Mode Effect's operations (Premiere 27); null when it has none. */
+  colorMode: ColorModeOp[] | null
 }
+
+/** One operation in a Color Mode Effect (Premiere 27), groups flattened. */
+export interface ColorModeOp {
+  /** As Color mode shows it: the LUT's name for a LUT Transform, else the operation's. */
+  name: string
+  /** Its match name ("AE.ADBE LUT Transform", "AE.ADBE Color And Contrast", …). */
+  kind: string
+  /** A LUT Transform's LUT, by name; null for other operations. */
+  lut: string | null
+  /** Toggled off (Toggle Operation), itself or a group it's in. */
+  muted: boolean
+}
+
+export const LUT_TRANSFORM = 'AE.ADBE LUT Transform'
+const COLOR_MODE = 'AE.ADBE CompoundComponent'
 
 /*
  * Each clip on a sequence's video tracks, with Scale to Frame Size and its
@@ -105,7 +122,8 @@ export interface SavedClip {
  *   <ArbVideoComponentParam ObjectID="293"> … <StartKeyframeValue>PEx1bWV0cmk+…   (base64 "<Lumetri>…")
  *
  * and in that Lumetri text each LUT as <LUT>"C:\…\x.cube"</LUT> (Input LUT,
- * then Look; "" when none). An untouched Lumetri has an empty blob.
+ * then Look; "" when none). An untouched Lumetri has an empty blob. A Color
+ * Mode Effect (Premiere 27) is a component too: see colorModeOps.
  */
 export function sequenceClipsFromProject(xml: string, guid: string | null, name: string | null = null): SavedClip[] | null {
   const seq = findSequence(xml, guid, name)
@@ -126,9 +144,8 @@ export function sequenceClipsFromProject(xml: string, guid: string | null, name:
       const clip = objects.body(ref(sub, 'Clip'))
       if (!sub || !clip) continue
       const stream = objects.body(ref(objects.body(uref(objects.body(ref(clip, 'Source')), 'Media')), 'VideoStream'))
-      const lumetris = [...(objects.body(ref(item, 'Components')) ?? '').matchAll(/<Component Index="\d+" ObjectRef="(\d+)"/g)]
-        .map((c) => objects.body(c[1]))
-        .filter((c): c is string => !!c && tagIn(c, 'MatchName') === 'AE.ADBE Lumetri')
+      const comps = chainComponents(objects, ref(item, 'Components'))
+      const lumetris = comps.map((c) => c.body).filter((c) => tagIn(c, 'MatchName') === 'AE.ADBE Lumetri')
       out.push({
         track: Number(t[1]) + 1,
         start: Number(tagIn(span, 'Start') ?? 0),
@@ -138,9 +155,71 @@ export function sequenceClipsFromProject(xml: string, guid: string | null, name:
         media: stream ? mediaColour(stream) : null,
         lumetri: lumetris.length,
         luts: lumetris.flatMap((c) => lumetriLuts(c, objects)),
+        colorMode: colorModeOps(objects, comps),
       })
     }
   }
+  return out
+}
+
+/**
+ * The sequence's own Color Mode Effect (Premiere 27: a Sequence Style, say),
+ * which renders over every clip, after their effects; null when it has none
+ * or the file doesn't have the sequence. It's on the video track group:
+ *
+ *   <VideoTrackGroup …> … <ComponentOwner> <Components ObjectRef="100"/>
+ *   <VideoComponentChain ObjectID="100"> … <Component Index="0" ObjectRef="120"/>
+ *   <CompoundComponent ObjectID="120"> <ComponentOwner> <Components ObjectRef="143"/> … <CompoundComponentType>65543</…>
+ */
+export function sequenceColorModeFromProject(xml: string, guid: string | null, name: string | null = null): ColorModeOp[] | null {
+  const seq = findSequence(xml, guid, name)
+  const groupRef = seq ? /<TrackGroup[^>]*>\s*<First>[^<]*<\/First>\s*<Second ObjectRef="(\d+)"/.exec(seq)?.[1] : null
+  if (!groupRef) return null
+  const objects = new ObjectIndex(xml)
+  return colorModeOps(objects, chainComponents(objects, ref(objects.body(groupRef), 'Components')))
+}
+
+/** The components in a component chain, by reference, with their bodies. */
+function chainComponents(objects: ObjectIndex, chainRef: string | null): Array<{ id: string; body: string }> {
+  const chain = objects.body(chainRef) ?? ''
+  return [...chain.matchAll(/<Component Index="\d+" ObjectRef="(\d+)"/g)].flatMap((c) => {
+    const body = objects.body(c[1])
+    return body ? [{ id: c[1], body }] : []
+  })
+}
+
+/*
+ * The operations in the Color Mode Effects among `comps`, in order; null if
+ * none of them is one. A Color Mode Effect is a CompoundComponent whose own
+ * chain holds operations (VideoFilterComponents) and groups (more
+ * CompoundComponents, "Adjust 1", "Sequence Style 1"), as Premiere 27.0
+ * writes them:
+ *
+ *   <VideoFilterComponent …> <Component> <Node><Properties>
+ *       <Color.ComponentMuteStateKey>true</…>      (Toggle Operation; absent when never toggled)
+ *     … <DisplayName>LUT Transform</DisplayName> <InstanceName>1_SGamut3CineSLog3_To_LC-709</InstanceName>
+ *     </Component> <MatchName>AE.ADBE LUT Transform</MatchName>
+ */
+function colorModeOps(objects: ObjectIndex, comps: Array<{ id: string; body: string }>): ColorModeOp[] | null {
+  // The file gives it no MatchName (scripting calls it AE.ADBE CompoundComponent).
+  const effects = comps.filter((c) => tagIn(c.body, 'MatchName') === COLOR_MODE || /<CompoundComponentType>/.test(c.body))
+  if (!effects.length) return null
+  const out: ColorModeOp[] = []
+  const walk = (body: string, muted: boolean, depth: number): void => {
+    for (const c of chainComponents(objects, ref(body, 'Components'))) {
+      const off = muted || tagIn(c.body, 'Color.ComponentMuteStateKey') === 'true'
+      if (/<CompoundComponentType>/.test(c.body)) {
+        if (depth < 8) walk(c.body, off, depth + 1)
+        continue
+      }
+      const kind = tagIn(c.body, 'MatchName') ?? ''
+      const instance = decodeEntities(tagIn(c.body, 'InstanceName') ?? '')
+      const display = decodeEntities(tagIn(c.body, 'DisplayName') ?? kind)
+      const lut = kind === LUT_TRANSFORM ? instance || null : null
+      out.push({ name: kind === LUT_TRANSFORM ? instance || display : display, kind, lut, muted: off })
+    }
+  }
+  for (const e of effects) walk(e.body, tagIn(e.body, 'Color.ComponentMuteStateKey') === 'true', 0)
   return out
 }
 
