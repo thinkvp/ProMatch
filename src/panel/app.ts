@@ -832,11 +832,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     }
     const raw = this.unconverted()
     if (!this.restoring && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
-    if (!this.restoring && clip?.notSaved)
-      log(
-        `${clip.name} isn't in the saved project as it is now, so ProMatch can't see its media colour space or Scale to Frame Size (Premiere's UXP API doesn't give them) and can't check that both sides have the same log conversion. Save the project and capture again.`,
-        'warn',
-      )
+    if (!this.restoring && clip?.notSaved) log(this.notSaved()!.replace(/<[^>]+>/g, ''), 'warn')
     if (!this.restoring && clip?.vignette) log(`The ${role} has a Lumetri vignette (amount ${clip.vignette.toFixed(2)}): see the hint.`, 'warn')
     if (!this.restoring && role === 'target' && clip?.colorMode) log(this.colourModeGraded([clip.name]).replace(/<[^>]+>/g, ''), 'warn')
     $('[data-empty]', el).hidden = true
@@ -880,6 +876,26 @@ Captured in ${setupName(colour)} colour management` : ''}`
       `<b>${list} ${names.length === 1 ? 'has' : 'have'} a Color Mode Effect.</b> If it holds a grade, Premiere applies it after ProMatch, so if it was on when you captured, the match gets graded twice. ` +
       `In Color mode, right-click each clip operation ▸ <b>Toggle Operation</b>, capture the target again and apply, then toggle them back on: the grade then sits on top of the match. ` +
       `No operations, or already off when you captured? Then all is well (Premiere doesn't tell ProMatch, and can keep an empty one).`
+    )
+  }
+
+  /**
+   * UXP build: captured clips that aren't in the project as last saved
+   * (never saved, or added or moved since). Premiere's UXP API has no media
+   * colour space or Scale to Frame Size, so ProMatch reads them from the
+   * saved file; without them it can't check for an unconverted log clip and
+   * may frame a scaled clip wrongly. Shown as the hint, since it needs doing
+   * before anything else. Null if fine.
+   */
+  private notSaved(): string | null {
+    const on = ROLES.filter((r) => this.frames[r]?.clip?.notSaved)
+    if (!on.length) return null
+    const which = on.length === 2 ? 'both frames' : `the ${on[0]}`
+    const names = on.map((r) => escapeHtml(this.frames[r]!.clip!.name)).join(' and ')
+    return (
+      `<b>Save the project (${files.isMac ? "Cmd" : "Ctrl"}+S), then capture ${which} again.</b> ${names} ${on.length === 2 ? "aren't" : "isn't"} in the project as last saved, ` +
+      `and this version of Premiere only lets ProMatch read a clip's colour space and Scale to Frame Size from the saved file. ` +
+      `Without them it can't warn you if one side is still log, and a scaled clip may be framed wrongly.`
     )
   }
 
@@ -1744,6 +1760,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     const n = pending ? this.pairs.indexOf(pending) + 1 : 0
     let html: string
     if (!this.frames.source) html = '<span><b>Step 1.</b> Capture the <b>source</b>: the camera angle you want to match to.</span>'
+    else if (this.notSaved()) html = `<span>${this.notSaved()}</span>`
     else if (!this.frames.target) html = '<span><b>Step 2.</b> Capture the <b>target</b>: the angle you want to fix.</span>'
     else if (this.unconverted()) html = `<span>${this.unconverted()}</span>`
     else if (this.vignetted()) html = `<span>${this.vignetted()}</span>`
@@ -1757,7 +1774,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
       html = '<span>Click to add a point, or drag out to draw a bigger one. Drag a point to move it, drag its edge to resize, right-click or <kbd>Del</kbd> to remove. <kbd>Space</kbd>+drag pans. When <b>After</b> looks right, select the target clip in the Timeline and press <b>Apply</b>.</span>'
     else html = '<span>Applied. Keep refining and press <b>Apply</b> again; the clips using this match update in place.</span>'
     el.innerHTML = html
-    el.classList.toggle('warn', !!this.frames.source && !!this.frames.target && !!(this.unconverted() || this.vignetted()))
+    el.classList.toggle('warn', !!this.notSaved() || (!!this.frames.source && !!this.frames.target && !!(this.unconverted() || this.vignetted())))
   }
 
   // -------------------------------------------------------------- output
