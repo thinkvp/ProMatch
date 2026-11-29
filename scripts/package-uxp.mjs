@@ -8,14 +8,15 @@
  * A .ccx is a zip of the plugin folder with manifest.json at its root:
  * dist-uxp/ as npm run build:uxp makes it. Not signed: Adobe signs plugins
  * distributed through Exchange.
- * Run: npm run package:uxp
+ * Run: npm run package:uxp   (PROMATCH_UXP_VERSION=0.3.201 for a test build: the
+ * installer keeps a plugin's old files when the same version is installed again)
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const ROOT = resolve('.')
-const version = JSON.parse(readFileSync('package.json', 'utf8')).version
+const version = process.env.PROMATCH_UXP_VERSION || JSON.parse(readFileSync('package.json', 'utf8')).version
 const out = join(ROOT, 'release', `ProMatch-${version}-uxp.ccx`)
 
 execFileSync(process.execPath, ['scripts/build-uxp.mjs'], { stdio: 'inherit' })

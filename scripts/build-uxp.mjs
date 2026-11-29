@@ -2,7 +2,9 @@
  * Build the UXP plugin into dist-uxp/, the folder UXP Developer Tools loads
  * (Add Plugin -> dist-uxp/manifest.json -> Load):
  *
- *   manifest.json, index.html   uxp/ (version from package.json)
+ *   manifest.json, index.html   uxp/ (version from package.json, or
+ *                               PROMATCH_UXP_VERSION for a test build: a
+ *                               reinstall of the same version keeps old files)
  *   host.js                     src/uxp bundled: the plugin's side of the bridge
  *   panel/                      the CEP panel's runtime files, unchanged: it
  *                               runs inside the plugin's WebView
@@ -15,7 +17,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { build, context } from 'esbuild'
 
 const OUT = 'dist-uxp'
-const version = JSON.parse(readFileSync('package.json', 'utf8')).version
+const version = process.env.PROMATCH_UXP_VERSION || JSON.parse(readFileSync('package.json', 'utf8')).version
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`UXP versions are x.y.z numbers, not ${version}`)
 
 execFileSync(process.execPath, ['esbuild.mjs'], { stdio: 'inherit' })
 
