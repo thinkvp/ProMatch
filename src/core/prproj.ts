@@ -63,8 +63,8 @@ export function sequenceColourFromProject(xml: string, guid: string | null, name
  * and per sequence): on, Premiere converts log media into the working space
  * itself; off, it takes log media as Rec. 709 and leaves converting to the
  * editor. Kept as enableLogColorManagement in the ColorManagementSettings
- * JSON of the sequence's video track group and of ProjectSettings: 2 seen
- * for off (Premiere 26.3 and 27.0), 1 taken as on. The sequence's own value
+ * JSON of the sequence's video track group and of ProjectSettings: 2 for
+ * off (seen in 26.3 and 27.0), 1 for on (seen in 27.0). The sequence's own value
  * first, else the project's; null when neither says.
  */
 export function logColourManagementFromProject(xml: string, guid: string | null, name: string | null = null): boolean | null {

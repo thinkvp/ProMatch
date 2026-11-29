@@ -108,8 +108,8 @@ are used only while the clip has as many Lumetris as when last saved.
 
 Whether Premiere converts log media itself also comes from the file: Color Manage Auto Detected
 Log and Raw Media is `enableLogColorManagement` in the `ColorManagementSettings` JSON of the
-sequence's video track group and of `ProjectSettings` (2 seen for off, 26.3 and 27.0; 1 taken as
-on; `core/prproj.ts` `logColourManagementFromProject`). A clip whose colour space was set by hand
+sequence's video track group and of `ProjectSettings` (2 for off, seen in 26.3 and 27.0; 1 for on,
+seen in 27.0; `core/prproj.ts` `logColourManagementFromProject`). A clip whose colour space was set by hand
 (`IsColorSpacOverridden`) is converted whatever it says. With it off, Premiere takes log media as
 Rec. 709 and the editor converts it.
 
