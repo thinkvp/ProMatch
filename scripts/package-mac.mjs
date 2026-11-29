@@ -8,7 +8,10 @@
  * 2. Packages the UXP panel as a .ccx (scripts/package-uxp.mjs). The package
  *    puts it in /Library/Application Support/ProMatch, and its postinstall
  *    hands it to Adobe's plugin installer for the signed-in user.
- * 3. pkgbuild + productbuild. No Apple Developer ID, like Syncitol and
+ * 3. Compiles installer/mac/uninstall.applescript into "Uninstall ProMatch.app"
+ *    (osacompile, ad-hoc signed); the postinstall puts it in
+ *    /Applications/ProMatch.
+ * 4. pkgbuild + productbuild. No Apple Developer ID, like Syncitol and
  *    Unphased: the package is not notarized, so macOS asks once before opening
  *    it (docs/INSTALL.md). Files the Installer puts in place carry no
  *    quarantine flag, so Premiere then loads the effect without a prompt.
@@ -35,6 +38,9 @@ const CCX_DIR = 'Library/Application Support/ProMatch'
 const UPIA = '/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent'
 const PLUGIN_ID = 'com.promatch.uxp'
 const PLUGIN_NAME = 'ProMatch (UXP)'
+// The uninstaller: Applications ▸ ProMatch ▸ Uninstall ProMatch.
+const APPS_DIR = 'Applications/ProMatch'
+const UNINSTALLER = 'Uninstall ProMatch.app'
 const pkgVersion = JSON.parse(readFileSync('package.json', 'utf8')).version
 const version = process.env.PROMATCH_UXP_VERSION || pkgVersion
 const PLUGIN = join(ROOT, 'native', 'out', 'ProMatch.plugin')
@@ -87,6 +93,16 @@ cpSync('LICENSE', join(PAYLOAD, CCX_DIR, 'LICENSE.txt'))
 // ditto keeps the bundle exactly as signed (no extended attributes added).
 run('/usr/bin/ditto', ['--norsrc', '--noextattr', PLUGIN, join(PAYLOAD, MEDIACORE_DIR, 'ProMatch.plugin')])
 
+// ---------------------------------------------------------- uninstaller
+// An AppleScript app (installer/mac/uninstall.applescript). It travels in the
+// package's scripts, not its payload: a payload entry for /Applications
+// would carry that folder's ownership and permissions with it. Ad-hoc signed,
+// as Apple Silicon needs, like the effect.
+const uninstaller = join(SCRIPTS, UNINSTALLER)
+run('/usr/bin/osacompile', ['-o', uninstaller, join(ROOT, 'installer', 'mac', 'uninstall.applescript')])
+run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', uninstaller])
+run('/usr/bin/codesign', ['--verify', '--strict', uninstaller])
+
 // -------------------------------------------------------- install scripts
 // preinstall: remove the old effect and the CEP panel of versions before 0.4.
 // rm on the paths themselves, so a developer's symlink is removed, not followed.
@@ -99,14 +115,20 @@ rm -rf "/${MEDIACORE_DIR}/ProMatch.plugin"
 exit 0
 `,
 )
-// postinstall: install the panel for the signed-in user with Adobe's agent
-// (UXP plugins are per user). It exits 0 even when it fails (tested on
-// Windows), so success is the plugin's folder appearing; otherwise show the
-// .ccx in the Finder to double-click.
+// postinstall: the uninstaller into Applications ▸ ProMatch (mkdir -p leaves
+// /Applications itself as it is; scripts run from their own folder), then
+// the panel for the signed-in user with Adobe's agent (UXP plugins are per
+// user). The agent exits 0 even when it fails (tested on Windows), so
+// success is the plugin's folder appearing; otherwise show the .ccx in the
+// Finder to double-click.
 writeFileSync(
   join(SCRIPTS, 'postinstall'),
   `#!/bin/sh
-# ProMatch ${version}: add the UXP panel to Premiere Pro.
+# ProMatch ${version}: Applications > ProMatch > Uninstall ProMatch.
+mkdir -p "/${APPS_DIR}"
+rm -rf "/${APPS_DIR}/${UNINSTALLER}"
+/usr/bin/ditto "$(dirname "$0")/${UNINSTALLER}" "/${APPS_DIR}/${UNINSTALLER}"
+# Add the UXP panel to Premiere Pro.
 ccx="/${CCX_DIR}/ProMatch.ccx"
 user=$(stat -f%Su /dev/console)
 [ -n "$user" ] && [ "$user" != "root" ] || exit 0
@@ -155,7 +177,8 @@ writeFileSync(
 <p><b>ProMatch ${xml(version)}</b>: matches one camera angle's colour to another in Premiere Pro.</p>
 <p>Close Premiere Pro and Media Encoder before installing. This installs:</p>
 <ul><li>the ProMatch panel (Window ▸ UXP Plugins ▸ ${xml(PLUGIN_NAME)}), through the Creative Cloud app's plugin installer</li>
-<li>the ProMatch effect (Effects ▸ Video Effects ▸ ProMatch)</li></ul>
+<li>the ProMatch effect (Effects ▸ Video Effects ▸ ProMatch)</li>
+<li>its uninstaller (Applications ▸ ProMatch ▸ Uninstall ProMatch)</li></ul>
 <p>Needs Premiere Pro 25.6 or later and macOS 11 or later. If the panel doesn't appear, double-click ProMatch.ccx in /Library/Application Support/ProMatch (the Finder opens it there for you).</p>
 </body></html>
 `,

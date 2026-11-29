@@ -10,6 +10,8 @@ the update check compares it with the version the panel was built with.
   installer for the signed-in user; if that can't, it keeps `ProMatch.ccx` to double-click and
   says where. Needs Premiere Pro 25.6 or later. A `.ccx` on its own adds only the panel: the
   effect is native code Premiere loads only from a folder shared by all users.
+- **Mac uninstaller.** Applications ▸ ProMatch ▸ Uninstall ProMatch removes the panel, the effect
+  and itself (one password prompt), and keeps your sessions and LUTs, as on Windows.
 - **Save project button (UXP).** ProMatch reads each clip's colour space, LUTs and Color Mode
   from the saved project, so changes not yet saved go unseen. A Save project button beside
   Capture frame saves it from the panel, and the source pane, step hints and Capture tooltips

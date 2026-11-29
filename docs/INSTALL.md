@@ -69,6 +69,7 @@ effect renders on Metal when Premiere's renderer is GPU-accelerated, and on the 
 | The panel | `~/Library/Application Support/Adobe/UXP/Plugins/External/com.promatch.uxp_<version>` (installed by Creative Cloud) |
 | Its installer file | `/Library/Application Support/ProMatch/ProMatch.ccx` |
 | The ProMatch effect | `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin` |
+| Its uninstaller | `/Applications/ProMatch/Uninstall ProMatch.app` |
 
 Installing removes the CEP panel of versions before 0.4. Your sessions
 (`~/Library/Application Support/ProMatch`) and the LUTs saved beside your projects are not touched
@@ -80,11 +81,16 @@ As on Windows: press **Download** on the panel's banner and run the new `.pkg` o
 
 ### Uninstalling
 
-Remove the panel in the Creative Cloud app (**Stock & Marketplace ▸ Plugins ▸ Manage plugins**),
-then, in Terminal, the effect:
+Open **Applications ▸ ProMatch ▸ Uninstall ProMatch**. It asks you to quit Premiere Pro and
+Media Encoder if they're open, removes the panel, then asks for your Mac's password once to remove
+the effect and itself. Projects that use the ProMatch effect still open afterwards, but those
+clips show as "missing effect" until it is installed again.
+
+Installed a version before 0.4, which had no uninstaller? Install the new version first (it
+removes the old panel and adds the uninstaller), then run the uninstaller. Or, in Terminal:
 
 ```bash
-sudo rm -rf "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" "/Library/Application Support/ProMatch" && sudo pkgutil --forget com.promatch.pkg
+sudo rm -rf "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin" "/Library/Application Support/Adobe/CEP/extensions/ProMatch" "/Library/Application Support/ProMatch" "/Applications/ProMatch" && sudo pkgutil --forget com.promatch.pkg
 ```
 
 ## Projects on other computers
