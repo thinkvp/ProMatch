@@ -60,8 +60,6 @@ export interface CaptureClip {
   media?: { name: string; sceneReferred: boolean; fromProject?: boolean; overridden?: boolean } | null
   /** UXP build: not in the saved project as it is now, so no media colour space or Scale to Frame Size. */
   notSaved?: boolean
-  /** UXP build: captured while the project had changes since its last save (PM_unsavedChanges). */
-  unsavedEdits?: boolean
   /** Captured alone: its ProMatch effects at 0% and the tracks above it hidden for the capture. */
   raw?: boolean
   /** Tracks (V numbers) hidden for the capture. */
@@ -211,16 +209,6 @@ async function savedClips(): Promise<SavedClip[]> {
   } catch {
     return []
   }
-}
-
-/**
- * Whether the project has changes since it was last saved (UXP: Premiere's
- * project events, src/uxp/unsaved.ts); null when that can't be told (CEP, or
- * a Premiere without the events).
- */
-export async function unsavedChanges(): Promise<{ unsaved: boolean; changedAt: number | null; savedAt: number | null } | null> {
-  if (platform !== 'uxp') return null
-  return call<{ unsaved: boolean; changedAt: number | null; savedAt: number | null } | null>('PM_unsavedChanges').catch(() => null)
 }
 
 /** The frame at the playhead: the camera's clip alone, without ProMatch (PM_captureFrame). */

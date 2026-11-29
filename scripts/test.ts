@@ -24,7 +24,6 @@ import { type ColorModeOp, describeColourSpace, logColourManagementFromProject, 
 import { activeOps, checkLogConversion, colorModeAfter, colorModeKey, colorModePhrase } from '../src/core/colormode.ts'
 import { stripColourChunks } from '../src/core/png.ts'
 import { captureFitTests } from './capture-fit.ts'
-import { opEnd, opStart, setForTest, startUnsavedTracking, unsavedState } from '../src/uxp/unsaved.ts'
 import { cameraB } from './synthetic.ts'
 
 let failures = 0
@@ -909,53 +908,6 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
   check('  ...detail-only operations (Texture, Unsharp Mask) and untouched ones change no colour', activeOps([unsharp, { ...grade, untouched: true }, lutOp('x')]).length === 1 && !colorModeAfter(null, { ...cmLut, colorModeOps: [unsharp, { ...grade, untouched: true }] }))
   check('  ...said as LUTs by name and the rest as a grade', colorModePhrase("C0779's", [lutOp('L')]) === "the L LUT in C0779's Color Mode" && colorModePhrase("C0779's", [grade]) === "C0779's Color Mode grade" && colorModePhrase("the sequence's", [grade, lutOp('L')]) === "the sequence's Color Mode grade and L LUT")
   check('  ...calibrations measured through different Color Mode are kept apart', colorModeKey([lutOp('seq')], bare) !== colorModeKey([lutOp('seq2')], bare) && colorModeKey(null, cmLut) !== colorModeKey(null, { ...cmLut, colorModeOps: [grade] }))
-}
-
-{
-  // Unsaved changes (UXP), as Premiere 27.0 sends its events: Dirty to the project on every change,
-  // one more just after a save, and ProMatch's own captures setting it off too.
-  let t = 0
-  const global: Record<string, () => void> = {}
-  let dirty: (() => void) | null = null
-  const project = { guid: 'p-1', name: 'Test.prproj', path: 'D:/x/Test.prproj' }
-  let open = false
-  const fake = {
-    Constants: { ProjectEvent: { OPENED: 'ProjectEvent.Opened', ACTIVATED: 'ProjectEvent.Activated', DIRTY: 'ProjectEvent.Dirty' } },
-    Project: { getActiveProject: async () => (open ? project : null) },
-    EventManager: {
-      addGlobalEventListener: (ev: string, fn: () => void) => (global[ev] = fn),
-      addEventListener: (target: unknown, ev: string, fn: () => void) => { if (target === project && ev === 'ProjectEvent.Dirty') dirty = fn },
-    },
-  }
-  setForTest(fake, () => t)
-  let saved = 0
-  const state = () => unsavedState(async () => saved)
-  startUnsavedTracking()
-  await new Promise((r) => setTimeout(r, 0))
-  const atStart = await state()
-  open = true
-  global['ProjectEvent.Opened']()
-  await new Promise((r) => setTimeout(r, 0))
-  const opened = await state()
-  t = 10_000; dirty!()
-  const edited = await state()
-  t = 12_000; saved = 12_000
-  t = 12_470; dirty!() // the save's own event
-  const afterSave = await state()
-  t = 15_000; opStart(); dirty!(); t = 15_300; opEnd(); t = 15_307; dirty!() // a ProMatch capture
-  const afterCapture = await state()
-  t = 20_000; dirty!()
-  const editedAgain = await state()
-  global['ProjectEvent.Opened']()
-  await new Promise((r) => setTimeout(r, 0))
-  const reopened = await state()
-  check('unsaved changes: none before a project opens, none just after', atStart === null && opened?.unsaved === false, JSON.stringify([atStart, opened]))
-  check("  ...an edit after the last save is unsaved; the save's own event a moment later is not", edited?.unsaved === true && afterSave?.unsaved === false)
-  check("  ...ProMatch's own capture doesn't count, an edit after it does", afterCapture?.unsaved === false && editedAgain?.unsaved === true)
-  check('  ...reopening starts clean', reopened?.unsaved === false)
-  setForTest({}, () => 0)
-  startUnsavedTracking()
-  check('  ...a Premiere without project events: not known (null)', (await unsavedState(async () => 0)) === null)
 }
 
 captureFitTests(check)
