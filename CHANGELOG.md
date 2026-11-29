@@ -5,6 +5,12 @@ the update check compares it with the version the panel was built with.
 
 ## Unreleased
 
+- **Unsaved changes are caught at capture (UXP).** ProMatch reads clip settings from the saved
+  project, so a change not yet saved (a LUT added in Lumetri or Color Mode, say) went unseen.
+  The panel now follows Premiere's project events, leaving out the changes ProMatch makes
+  itself, and a capture taken while the project had unsaved changes says so in red until it's
+  captured again after a save. The empty source pane, the step hints and the Capture tooltips
+  also say to save first.
 - **Calibration looks closer where the picture is squeezed (effect build 21).** A log LUT in a
   Sequence Style over an ACEScct sequence fitted everything visible into a fifth of what the
   effect sees, so the 17-step test pattern and the 33-step LUT had a few steps across it and the

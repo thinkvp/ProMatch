@@ -19,6 +19,7 @@
  * synchronous run, straight before their transaction (setParams).
  */
 import { fileOps } from './files.ts'
+import { unsavedState } from './unsaved.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare const require: (id: string) => any
@@ -646,6 +647,18 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
       hasActiveSequence: !!seq,
       sequence: seq ? String(seq.name) : null,
     }
+  },
+
+  /**
+   * Whether the project has changes since it was last saved (unsaved.ts):
+   * { unsaved, changedAt, savedAt } in ms, or null when Premiere can't say.
+   */
+  async PM_unsavedChanges() {
+    return unsavedState(async (path) => {
+      // Windows' long form (\\?\D:\...), as PM_projectInfo strips it.
+      const st = (await fileOps.stat(path.replace(/^\\\\\?\\/, ''))) as { mtimeMs: number } | null
+      return st ? st.mtimeMs : null
+    })
   },
 
   async PM_projectInfo() {

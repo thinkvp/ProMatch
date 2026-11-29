@@ -837,7 +837,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     }
     const raw = this.unconverted()
     if (!this.restoring && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
-    if (!this.restoring && clip?.notSaved) log(this.notSaved()!.replace(/<[^>]+>/g, ''), 'warn')
+    if (!this.restoring && (clip?.notSaved || clip?.unsavedEdits)) log(this.notSaved()!.replace(/<[^>]+>/g, ''), 'warn')
     if (!this.restoring && clip?.vignette) log(`The ${role} has a Lumetri vignette (amount ${clip.vignette.toFixed(2)}): see the hint.`, 'warn')
     if (!this.restoring && role === 'target' && clip?.colorMode) {
       const note = this.colourModeNote(clip)
@@ -953,11 +953,22 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * (never saved, or added or moved since). Premiere's UXP API has no media
    * colour space or Scale to Frame Size, so ProMatch reads them from the
    * saved file; without them it can't check for an unconverted log clip and
-   * may frame a scaled clip wrongly. Shown as the hint, since it needs doing
-   * before anything else. Null if fine.
+   * may frame a scaled clip wrongly. Also frames captured while the project
+   * had changes since its last save (`unsavedEdits`, Premiere's project
+   * events): ProMatch may not see them. Shown as the hint, since it needs
+   * doing before anything else. Null if fine.
    */
   private notSaved(): string | null {
+    const save = `${files.isMac ? 'Cmd' : 'Ctrl'}+S`
     const on = ROLES.filter((r) => this.frames[r]?.clip?.notSaved)
+    const edited = ROLES.filter((r) => this.frames[r]?.clip?.unsavedEdits && !on.includes(r))
+    if (!on.length && edited.length) {
+      const which = edited.length === 2 ? 'both frames' : `the ${edited[0]}`
+      return (
+        `<b>Save the project (${save}), then capture ${which} again.</b> The project had changes that weren't saved yet when you captured, ` +
+        `and ProMatch reads each clip's colour space, LUTs and Color Mode from the saved file, so it may not have seen them.`
+      )
+    }
     if (!on.length) return null
     const which = on.length === 2 ? 'both frames' : `the ${on[0]}`
     const names = on.map((r) => escapeHtml(this.frames[r]!.clip!.name)).join(' and ')
@@ -998,7 +1009,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
     try {
       const base = files.join(files.capturesDir(), `${role}-${Date.now()}`)
       log(`Capturing ${role} frame…`)
+      // Changes since the last save that ProMatch can't read yet (UXP: Premiere's project events).
+      const unsaved = await host.unsavedChanges()
       const info = await host.captureFrame(base)
+      if (info.clip && unsaved?.unsaved) info.clip.unsavedEdits = true
       // The colour setup it was captured under: Apply checks it hasn't changed since.
       const colour = await host.sequenceColour().catch(() => null)
       void this.refreshProjectGamma()

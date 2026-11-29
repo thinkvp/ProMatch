@@ -117,6 +117,24 @@ Both builds use this reader for what scripting can't see: the CEP panel matches 
 to the saved one in the panel (`host.ts` `fromProject`, by track and start), since CEP gets the
 media colour space live but not Lumetri's LUTs or Color Mode.
 
+### Unsaved changes
+
+What comes from the saved project is only as last saved, so the panel warns when a capture is
+taken with changes that aren't saved yet (`src/uxp/unsaved.ts`, `PM_unsavedChanges`). Premiere
+27.0's project events, as `src/uxp/event-probe.ts` logged them (2026-11-29):
+- `Constants.ProjectEvent.DIRTY` goes to the project, not the application: listen with
+  `EventManager.addEventListener(project, …)`, attached when a project opens or becomes active
+  (the plugin can load first). A global listener gets none. `eventRoot`, which Adobe's own
+  importer plugin uses, isn't in the plugin API.
+- It fires on every change, not only the first after a save, and once more about half a
+  second after a save. It doesn't say clean or dirty; the project file's time does.
+- ProMatch's own captures and Applies fire it too (seen during a capture and 7 ms after).
+
+So a change counts when it isn't during a ProMatch operation or within a second after one,
+and the project is unsaved when the last such change came more than 1.5 s after the file was
+written. Selecting clips and activating a sequence don't fire it. Not checked in 26.3; where
+there are no project events the panel shows only its reminder.
+
 ### Premiere 27 Color Mode
 
 A Color Mode Effect is a `CompoundComponent` (scripting: `AE.ADBE CompoundComponent`, no

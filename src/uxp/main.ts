@@ -8,6 +8,7 @@
 import { fileOps } from './files.ts'
 import { premiereOps, Unsupported } from './premiere.ts'
 import { opEnded, opStarted, startEventProbe } from './event-probe.ts'
+import { opEnd, opStart, startUnsavedTracking } from './unsaved.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare const require: (id: string) => any
@@ -120,9 +121,12 @@ async function handle(req: { id: number; channel: string; op: string; args?: unk
     if (!fn) throw new Error(`${req.op} is not in the UXP build.`)
     // The event probe notes which events ProMatch's own operations set off.
     opStarted(req.op)
+    // Changes ProMatch makes itself don't count as unsaved (unsaved.ts).
+    opStart()
     try {
       return await fn(req.args)
     } finally {
+      opEnd()
       opEnded(req.op)
     }
   }
@@ -194,6 +198,8 @@ webview.addEventListener('loadstop', () => {
   sendTheme(true)
 })
 webview.addEventListener('loaderror', (e: any) => dlog(`webview loaderror ${e?.code ?? ''} ${e?.message ?? ''}`))
+// Unsaved changes since the last save (unsaved.ts), for the panel's "save first" warning.
+startUnsavedTracking()
 // Project events probe (event-probe.ts): while <data>/uxp-events-request exists.
 void (async () => {
   try {
