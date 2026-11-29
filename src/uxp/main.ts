@@ -7,7 +7,6 @@
  */
 import { fileOps } from './files.ts'
 import { premiereOps, Unsupported } from './premiere.ts'
-import { opEnded, opStarted, startEventProbe } from './event-probe.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare const require: (id: string) => any
@@ -118,13 +117,7 @@ async function handle(req: { id: number; channel: string; op: string; args?: unk
   if (req.channel === 'host') {
     const fn = premiereOps[req.op]
     if (!fn) throw new Error(`${req.op} is not in the UXP build.`)
-    // The event probe notes which events ProMatch's own operations set off.
-    opStarted(req.op)
-    try {
-      return await fn(req.args)
-    } finally {
-      opEnded(req.op)
-    }
+    return fn(req.args)
   }
   const table = req.channel === 'fs' ? fileOps : req.channel === 'shell' ? shellOps : null
   const fn = table?.[req.op]
@@ -194,22 +187,6 @@ webview.addEventListener('loadstop', () => {
   sendTheme(true)
 })
 webview.addEventListener('loaderror', (e: any) => dlog(`webview loaderror ${e?.code ?? ''} ${e?.message ?? ''}`))
-// Project events probe (event-probe.ts): while <data>/uxp-events-request exists.
-void (async () => {
-  try {
-    const env = (await fileOps.env()) as { appData: string; platform: string }
-    const sep = env.platform === 'darwin' ? '/' : '\\'
-    await startEventProbe(`${env.appData}${sep}ProMatch`, sep, async () => {
-      try {
-        return ((await premiereOps.PM_projectInfo()) as { path: string | null }).path
-      } catch {
-        return null
-      }
-    })
-  } catch (e) {
-    dlog(`event probe failed: ${(e as Error)?.message ?? e}`)
-  }
-})()
 // Developer probe (premiere.ts PM_probe): runs at load when
 // <data>/uxp-probe-request exists, and writes <data>/uxp-probe.json.
 void (async () => {
