@@ -95,6 +95,22 @@ export interface ColorModeOp {
   lut: string | null
   /** Toggled off (Toggle Operation), itself or a group it's in. */
   muted: boolean
+  /** Known to leave the picture as it is: at its defaults (see UNTOUCHED), not keyframed. */
+  untouched?: boolean
+}
+
+/*
+ * Operations that do nothing as Premiere 27.0 adds them (an "Adjust" group
+ * comes with Color And Contrast, Color Shift, Texture and Unsharp Mask):
+ * each kind's parameters (by name, every one of that name) and their
+ * default. Kinds not listed always count as changing the picture.
+ */
+const UNTOUCHED: Record<string, Record<string, string>> = {
+  'AE.ADBE Unsharp Mask2': { Amount: '0' },
+  'AE.ADBE Color Texture': { Amount: '0' },
+  'AE.ADBE Color Shift': { 'Sat Shift': 'false', 'Hue Shift': 'false', 'Lum Shift': 'false' },
+  'AE.ADBE Color And Contrast': { Exposure: '0', Saturation: '1', Contrast: '1', Black: '0', Temperature: '0', Tint: '0' },
+  'AE.ADBE LUT Transform': { Intensity: '0' },
 }
 
 export const LUT_TRANSFORM = 'AE.ADBE LUT Transform'
@@ -216,11 +232,36 @@ function colorModeOps(objects: ObjectIndex, comps: Array<{ id: string; body: str
       const instance = decodeEntities(tagIn(c.body, 'InstanceName') ?? '')
       const display = decodeEntities(tagIn(c.body, 'DisplayName') ?? kind)
       const lut = kind === LUT_TRANSFORM ? instance || null : null
-      out.push({ name: kind === LUT_TRANSFORM ? instance || display : display, kind, lut, muted: off })
+      out.push({ name: kind === LUT_TRANSFORM ? instance || display : display, kind, lut, muted: off, untouched: untouched(objects, c.body, kind) })
     }
   }
   for (const e of effects) walk(e.body, tagIn(e.body, 'Color.ComponentMuteStateKey') === 'true', 0)
   return out
+}
+
+/*
+ * Whether an operation is at the defaults UNTOUCHED lists for its kind. A
+ * parameter keeps its value as the second field of
+ * <StartKeyframe>-91445760000000000,0.,0,…</StartKeyframe> ("0." for 0, "1."
+ * for 1, true/false); keyframed ones (IsTimeVarying) never count as default.
+ */
+function untouched(objects: ObjectIndex, body: string, kind: string): boolean {
+  const want = UNTOUCHED[kind]
+  if (!want) return false
+  const seen = new Set<string>()
+  for (const p of body.matchAll(/<Param Index="\d+" ObjectRef="(\d+)"/g)) {
+    const param = objects.body(p[1]) ?? ''
+    const name = tagIn(param, 'Name')
+    if (!name || !(name in want)) continue
+    if (tagIn(param, 'IsTimeVarying') === 'true') return false
+    const raw = tagIn(param, 'StartKeyframe')?.split(',')[1]
+    if (raw === undefined) return false
+    const value = /^-?[\d.]+(e-?\d+)?$/i.test(raw) ? String(Number(raw)) : raw
+    if (value !== want[name]) return false
+    seen.add(name)
+  }
+  // Every listed parameter found: a kind whose parameters were renamed isn't taken as default.
+  return Object.keys(want).every((n) => seen.has(n))
 }
 
 /** The LUT paths a Lumetri component's settings name (see sequenceClipsFromProject). */

@@ -14,8 +14,12 @@ the update check compares it with the version the panel was built with.
     managed sequences.
   - **The "still log" check counts a Color Mode LUT** as a conversion. When the sequence already
     converts every clip, a LUT on one clip only is flagged as a possible second conversion.
-  - **The Color Mode note names the operations** that render after ProMatch, and says nothing
-    when there are none or all are toggled off (it used to warn whenever the effect was there).
+  - **The Color Mode note says what changes colour**: LUTs by name, the rest as a grade.
+    Operations left at their defaults (Premiere adds an Adjust group with four), toggled off,
+    or that only change detail (Texture, Unsharp Mask) are left out, and so is the note when
+    nothing is left (it used to warn whenever the effect was there).
+- **A shorter Apply result.** The LUT copy's path moved to the Log (Copy path still has it),
+  and the multicam tip shows only for multicam clips.
 - **An empty Lumetri isn't a log conversion.** The "still log" check took any effect as one; it
   now reads which LUTs each clip's Lumetri Color uses from the saved project.
 

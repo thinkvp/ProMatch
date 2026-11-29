@@ -25,7 +25,7 @@ import {
 import { suggestFromMatches } from '../core/geo-auto.ts'
 import { type Calibration, type ClipGeometry, type ColourSetup, PROBE_N, type ProbePlacement, isIdentity, needsCalibration, probePlacement, probeText, readProbe, setupKey, setupName, workingLut } from '../core/calibrate.ts'
 import { type FracRect, cropBox, turnBack } from '../core/capture.ts'
-import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModeUnknown } from '../core/colormode.ts'
+import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModePhrase, colorModeUnknown } from '../core/colormode.ts'
 import type { ColorModeOp } from '../core/prproj.ts'
 import { type Lut3D, applyLutToPixels, bakeLut, toCube, toEmbeddedText } from '../core/lut.ts'
 import {
@@ -908,7 +908,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
     const ops = activeOps(clip.colorModeOps)
     if (!ops.length) return null
     return {
-      text: `${escapeHtml(clip.name)}'s Color Mode operations (${ops.map((o) => escapeHtml(o.name)).join(', ')}) render after ProMatch: Apply measures through them, so the match fits them as they are now. Change them later and capture the target again.`,
+      text: `${escapeHtml(colorModePhrase(`${clip.name}'s`, ops).replace(/^the/, 'The'))} renders after ProMatch: Apply measures through it, so the match fits it as it is now. Change it later and capture the target again.`,
       warn: false,
     }
   }
@@ -1998,6 +1998,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
       const p = files.join(await files.ensureDir(folder.dir), fileName)
       await files.writeText(p, text)
       this.lastExport = p
+      log(`LUT copy: ${p}`)
       const id = this.matchId
       try {
         await this.saveMatch(folder.dir)
@@ -2017,10 +2018,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
       if (colour && (needsCalibration(colour) || cmAfter)) {
         const key = setupKey(colour) + colorModeKey(colour.colorMode, target)
         const through = [
-          needsCalibration(colour) ? `${setupName(colour)} colour setup` : '',
-          activeOps(colour.colorMode).length ? `the sequence's Color Mode (${activeOps(colour.colorMode).map((o) => o.name).join(', ')})` : '',
+          needsCalibration(colour) ? setupName(colour) : '',
+          activeOps(colour.colorMode).length ? colorModePhrase("the sequence's", activeOps(colour.colorMode)) : '',
           target && colorModeUnknown(target) ? `${target.name}'s Color Mode Effect` : '',
-          target && activeOps(target.colorModeOps).length ? `${target.name}'s Color Mode (${activeOps(target.colorModeOps).map((o) => o.name).join(', ')})` : '',
+          target && activeOps(target.colorModeOps).length ? colorModePhrase(`${target.name}'s`, activeOps(target.colorModeOps)) : '',
         ].filter(Boolean)
         const what = through.join(' and ')
         const saved = await this.calibrations()
@@ -2115,9 +2116,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
       if (!folder.withProject) warnings.push('<b>This project has never been saved</b>, so its LUT copy went to Documents.')
       this.showResult(
         `<div class="er-title">Applied to ${r.clips.length} clip${r.clips.length === 1 ? '' : 's'}</div>` +
-          `<p class="small">${names.join(', ')}. Press <b>Apply</b> again after more tuning; it updates in place.${calNote ? ` ${calNote}` : ''}</p>` +
+          `<p class="small">${names.join(', ')}.${calNote ? ` ${calNote}` : ''}</p>` +
           warnings.map((w) => `<p class="small">${w}</p>`).join('') +
-          `<p class="small">LUT copy: <code>${escapeHtml(p)}</code><br><b>Multicam:</b> apply to the angle's clip inside the multicam <i>source</i> sequence, so every cut to that camera inherits it.</p>` +
+          (this.frames.target?.clip?.multicam
+            ? `<p class="small"><b>Multicam:</b> apply to the angle's clip inside the multicam <i>source</i> sequence, so every cut to that camera inherits it.</p>`
+            : '') +
           `<div class="button-row"><button data-r="reveal">Show in ${files.fileManager}</button><button data-r="copy">Copy path</button></div>`,
         warnings.length ? 'warn' : 'ok',
       )

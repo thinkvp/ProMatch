@@ -6,8 +6,25 @@
  */
 import { type ColorModeOp, LUT_TRANSFORM } from './prproj.ts'
 
-/** The operations that render: not toggled off. */
-export const activeOps = (ops: ColorModeOp[] | null | undefined): ColorModeOp[] => (ops ?? []).filter((o) => !o.muted)
+/** Operations that change detail, not colour: a LUT can't follow them, and calibration doesn't see them. */
+const DETAIL_ONLY = new Set(['AE.ADBE Color Texture', 'AE.ADBE Unsharp Mask2'])
+
+/** The operations that change the picture's colour: not toggled off, not at their defaults, not detail-only. */
+export const activeOps = (ops: ColorModeOp[] | null | undefined): ColorModeOp[] => (ops ?? []).filter((o) => !o.muted && !o.untouched && !DETAIL_ONLY.has(o.kind))
+
+/**
+ * What `owner`'s ("C0779.MP4's", "the sequence's") Color Mode does, for a
+ * sentence: LUTs by name, the rest as its grade (operation names say little).
+ * "the 1_SGamut3CineSLog3_To_LC-709 LUT in C0779.MP4's Color Mode",
+ * "C0779.MP4's Color Mode grade", "C0779.MP4's Color Mode grade and 1_S… LUT".
+ */
+export function colorModePhrase(owner: string, ops: ColorModeOp[]): string {
+  const luts = ops.filter((o) => o.kind === LUT_TRANSFORM).map((o) => o.lut ?? o.name)
+  const grade = ops.some((o) => o.kind !== LUT_TRANSFORM)
+  const lutText = `${luts.join(' and ')} LUT${luts.length > 1 ? 's' : ''}`
+  if (!luts.length) return `${owner} Color Mode grade`
+  return grade ? `${owner} Color Mode grade and ${lutText}` : `the ${lutText} in ${owner} Color Mode`
+}
 
 /** The LUTs the operations that render apply, by name. */
 export const activeLuts = (ops: ColorModeOp[] | null | undefined): string[] => activeOps(ops).filter((o) => o.kind === LUT_TRANSFORM).map((o) => o.lut ?? o.name)
