@@ -33,9 +33,10 @@ and run the installer:
 - **macOS:** `ProMatch-<version>-mac.pkg`. It isn't registered with Apple, so macOS asks you to
   allow it the first time ([how](docs/INSTALL.md#macos)).
 
-Then open **Window ▸ Extensions ▸ ProMatch**. Details: [docs/INSTALL.md](docs/INSTALL.md).
+It installs the panel (a UXP plugin) and the ProMatch effect. Then open **Window ▸ UXP Plugins ▸
+ProMatch (UXP)**. Details: [docs/INSTALL.md](docs/INSTALL.md).
 
-Needs Premiere Pro 2021 (15.0) or later, on Windows 10 or 11, or macOS 11 or later (Apple
+Needs Premiere Pro 25.6 or later, on Windows 10 or 11, or macOS 11 or later (Apple
 Silicon or Intel). The panel checks for new versions once a day and shows a banner when one is
 out.
 

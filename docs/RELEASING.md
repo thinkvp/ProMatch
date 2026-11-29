@@ -7,32 +7,15 @@ signing in, so **the repo has to stay public**: GitHub answers 404 for a private
 ## One-time setup
 
 - **Inno Setup 6:** `winget install JRSoftware.InnoSetup`.
-- **ZXPSignCmd** (signs the panel so Premiere loads it without PlayerDebugMode): version
-  4.1.103 `win64/ZXPSignCmd.exe` from
-  [Adobe-CEP/CEP-Resources ▸ ZXPSignCMD](https://github.com/Adobe-CEP/CEP-Resources/tree/master/ZXPSignCMD),
-  saved as `tools/ZXPSignCmd.exe` (gitignored), or on `PATH`. Adobe lists its MD5 as
-  `96f1c5fe970733dae5e2b17d8643ae87`, and the file carries Adobe Inc.'s code signature.
-- **Certificate:** `certs/promatch.p12`, self-signed, valid to 2051, with its password in
-  `certs/promatch.p12.password` (both gitignored; `ZXP_CERT_PASSWORD` overrides the file). The
-  first signed build creates them if they're missing. **Back up the `certs/` folder** (a password
-  manager takes both): a lost certificate isn't fatal, since each install checks its own
-  signature, but releases should keep signing with the same one.
-- **No timestamp:** ZXPSignCmd 4.1.103 crashes on the reply of every timestamp server tried
-  (DigiCert, Sectigo, SSL.com, GlobalSign, Entrust; 2026-10-25), so signatures aren't
-  timestamped. That's fine while the certificate is valid (to 2051). Set `ZXP_TSA` to a server
-  URL to turn timestamping on with a ZXPSignCmd that works.
-- The panel's files, the third-party notices and the licence are all inside the signature. The
-  installer empties the panel folder before copying, because a file the signature doesn't list
-  makes CEP refuse the panel.
+- **The panel** is the UXP plugin, packaged as a `.ccx` (`npm run package:uxp`, which both
+  installers run). Since 0.4 there's no CEP panel, so no ZXPSignCmd or certificate: a `.ccx`
+  isn't signed by us (Adobe signs plugins distributed through Exchange). The installers hand it
+  to Adobe's Unified Plugin Installer Agent for the signed-in user, check the plugin's folder
+  appeared (the agent exits 0 even when it fails), and otherwise point to the `.ccx` to
+  double-click.
 - **The effect:** see `native/PLAN.md` for the SDKs and toolchain.
 - **macOS** (on the Mac): the Command Line Tools (`xcode-select --install`), CMake, Node, and the
-  macOS AE and Premiere Pro SDKs in `native/sdk/` ([MAC.md](MAC.md)). ZXPSignCmd 4.1.3
-  `macOS/ZXPSignCmd` from the same Adobe repo, saved as `tools/ZXPSignCmd` (gitignored,
-  `chmod +x`). It's an unsigned Intel binary: it runs under Rosetta, and macOS asks once to allow
-  it (System Settings ▸ Privacy & Security). SHA-256 of the copy in use:
-  `bc773fae0b97416fc7a462e7dadcc00270428a9913480c9b78b5606ff1cfb095`. Copy `certs/` over from
-  the Windows machine so both platforms sign with the same certificate; `package:mac` won't
-  make a new one.
+  macOS AE and Premiere Pro SDKs in `native/sdk/` ([MAC.md](MAC.md)).
 - **No Apple Developer ID**, like Syncitol and Unphased: the effect carries an ad-hoc signature
   and the `.pkg` isn't notarized, so users allow it once ([INSTALL.md](INSTALL.md#macos)).
 
@@ -42,9 +25,10 @@ signing in, so **the repo has to stay public**: GitHub answers 404 for a private
 GitHub-hosted Mac, so a release needs no Mac of our own. Publishing a release builds its tag and
 attaches `ProMatch-<version>-mac.pkg`. It can also be run by hand (Actions ▸ Mac installer ▸ Run
 workflow) on any branch; the `.pkg` is then a workflow artifact. It runs the typecheck and tests,
-builds the universal effect (and stops if the Metal path is missing), downloads ZXPSignCmd 4.1.3
-and checks its SHA-256, signs the panel with our certificate, and fails rather than build an
-UNSIGNED package. It can't run the effect, so a Mac is still needed for the install test.
+builds the universal effect (and stops if the Metal path is missing), checks the Metal kernel
+against the CPU, and packages the effect with the UXP panel. A test build can carry its own
+version (`-f test_version=0.3.215`). It can't run the effect, so a Mac is still needed for the
+install test.
 
 Set it up once, all from the Windows PC:
 
@@ -63,17 +47,7 @@ Set it up once, all from the Windows PC:
 
    Fine-grained tokens expire: renew it (same command) when the job says it can't check out
    the SDKs.
-3. **The certificate and its password** (from `certs/`), in PowerShell in the repo folder:
-
-   ```powershell
-   gh secret set ZXP_CERT_P12 --repo thinkvp/ProMatch --body ([Convert]::ToBase64String([IO.File]::ReadAllBytes("certs\promatch.p12")))
-   ```
-
-   ```powershell
-   gh secret set ZXP_CERT_PASSWORD --repo thinkvp/ProMatch --body (Get-Content certs\promatch.p12.password -Raw).Trim()
-   ```
-
-4. **A trial run** from `main`, before the first release:
+3. **A trial run** from `main`, before the first release:
 
    ```bash
    gh workflow run mac-pkg.yml --repo thinkvp/ProMatch -f ref=main
@@ -88,7 +62,7 @@ Set it up once, all from the Windows PC:
 ## Each release
 
 1. Update `CHANGELOG.md`: rename **Unreleased** to the new version.
-2. Set the version (package.json and `CSXS/manifest.xml` together):
+2. Set the version (package.json; the UXP manifest and the effect take it from there):
 
    ```bash
    npm run version:set 0.2.0
@@ -108,9 +82,8 @@ Set it up once, all from the Windows PC:
 
    This writes `release/ProMatch-0.2.0-win-setup.exe`, and `release/release-notes.md` from the
    version's changelog section. It stops if `native/out/ProMatch.aex` is older than anything in
-   `native/src` (rebuild it, or set `PROMATCH_ALLOW_STALE_AEX=1` if that's intended). A build without ZXPSignCmd is
-   **unsigned** and switches on PlayerDebugMode on the user's machine; it says so loudly. Don't
-   ship one.
+   `native/src` (rebuild it, or set `PROMATCH_ALLOW_STALE_AEX=1` if that's intended). It also
+   makes `release/ProMatch-0.2.0-uxp.ccx`, the panel on its own, for panel-only updates.
 
    The Mac `.pkg` is built by GitHub Actions when the release is published (step 7). To build
    it on a Mac instead, from the same commit: build the effect (`cmake --build native/build`),
@@ -120,10 +93,10 @@ Set it up once, all from the Windows PC:
    npm run package:mac
    ```
 
-   This writes `release/ProMatch-0.2.0-mac.pkg`. Without ZXPSignCmd or `certs/` it writes
-   `ProMatch-0.2.0-mac-UNSIGNED.pkg` instead, which switches on PlayerDebugMode. Don't ship one.
+   This writes `release/ProMatch-0.2.0-mac.pkg`.
 5. Install it on a clean machine (or a VM) with no dev junctions, and check: the panel opens,
-   Capture, Auto and Apply work, the effect renders, and the uninstaller removes both. On the
+   Capture, Auto and Apply work, the effect renders, and the uninstaller removes both. Also
+   check an upgrade over a pre-0.4 install removes the CEP panel. On the
    Mac, download the `.pkg` from a draft release (so it is quarantined, as for users), allow it
    as INSTALL.md says, and check the render bar is yellow.
 6. Commit, tag and push the source:

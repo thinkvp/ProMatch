@@ -3,19 +3,19 @@
  *
  *   npm run package:mac
  *
- * 1. Builds the panel and stages only the files it needs at runtime (as
- *    package-win.mjs does).
- * 2. Takes the effect from native/out/ProMatch.plugin (build it first,
+ * 1. Takes the effect from native/out/ProMatch.plugin (build it first,
  *    docs/MAC.md) and checks it is universal and validly (ad-hoc) signed.
- * 3. Signs the panel with ZXPSignCmd ($ZXPSIGNCMD, tools/ZXPSignCmd, or PATH)
- *    and the same certificate as the Windows build (certs/promatch.p12), so
- *    Premiere loads it without PlayerDebugMode. Unsigned, the package is named
- *    -UNSIGNED and turns PlayerDebugMode on instead (dev builds only).
- *    PROMATCH_REQUIRE_SIGNED=1 (set by CI) makes that an error instead.
- * 4. pkgbuild + productbuild. No Apple Developer ID, like Syncitol and
+ * 2. Packages the UXP panel as a .ccx (scripts/package-uxp.mjs). The package
+ *    puts it in /Library/Application Support/ProMatch, and its postinstall
+ *    hands it to Adobe's plugin installer for the signed-in user.
+ * 3. pkgbuild + productbuild. No Apple Developer ID, like Syncitol and
  *    Unphased: the package is not notarized, so macOS asks once before opening
  *    it (docs/INSTALL.md). Files the Installer puts in place carry no
  *    quarantine flag, so Premiere then loads the effect without a prompt.
+ *
+ * PROMATCH_UXP_VERSION=0.3.215 gives a test build its own panel and package
+ * version (Adobe's installer keeps a plugin's old files when the same version
+ * is installed again); the effect keeps package.json's.
  */
 import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -27,12 +27,16 @@ const STAGE = join(RELEASE, 'stage-mac')
 const PAYLOAD = join(STAGE, 'root')
 const SCRIPTS = join(STAGE, 'scripts')
 const RESOURCES = join(STAGE, 'resources')
+// Where versions before 0.4 put the CEP panel: removed on install.
 const CEP_DIR = 'Library/Application Support/Adobe/CEP/extensions/ProMatch'
 const MEDIACORE_DIR = 'Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore'
-const PANEL = join(PAYLOAD, CEP_DIR)
-const version = JSON.parse(readFileSync('package.json', 'utf8')).version
-
-const PANEL_FILES = ['CSXS', 'css', 'jsx', 'vendor', 'index.html', 'helper.html', 'dist/panel.js']
+// The UXP panel's .ccx, kept so it can be double-clicked if the agent isn't there.
+const CCX_DIR = 'Library/Application Support/ProMatch'
+const UPIA = '/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent'
+const PLUGIN_ID = 'com.promatch.uxp'
+const PLUGIN_NAME = 'ProMatch (UXP)'
+const pkgVersion = JSON.parse(readFileSync('package.json', 'utf8')).version
+const version = process.env.PROMATCH_UXP_VERSION || pkgVersion
 const PLUGIN = join(ROOT, 'native', 'out', 'ProMatch.plugin')
 const PLUGIN_BIN = join(PLUGIN, 'Contents', 'MacOS', 'ProMatch')
 
@@ -52,25 +56,15 @@ function output(cmd, args) {
   return res.status === 0 ? res.stdout.trim() : null
 }
 
-function findTool(envVar, name, candidates) {
-  if (process.env[envVar] && existsSync(process.env[envVar])) return process.env[envVar]
-  for (const c of candidates) if (c && existsSync(c)) return c
-  return output('/usr/bin/which', [name])
-}
 
 const xml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 if (process.platform !== 'darwin') fail('run this on a Mac (pkgbuild and productbuild are macOS tools).')
 
-// Manifest, package.json and the effect's bundle version must agree.
-const manifest = readFileSync('CSXS/manifest.xml', 'utf8')
-const bundleVersion = /ExtensionBundleVersion="([^"]+)"/.exec(manifest)?.[1]
-if (bundleVersion !== version) fail(`manifest says ${bundleVersion}, package.json says ${version}. Run npm run version:set ${version}.`)
-
 // ------------------------------------------------------------- the effect
 if (!existsSync(PLUGIN_BIN)) fail(`${PLUGIN} is missing. Build the effect first (docs/MAC.md).`)
 const pluginVersion = output('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', join(PLUGIN, 'Contents', 'Info.plist')])
-if (pluginVersion !== version) fail(`ProMatch.plugin is version ${pluginVersion}, package.json ${version}. Rebuild the effect (cmake --build native/build).`)
+if (pluginVersion !== pkgVersion) fail(`ProMatch.plugin is version ${pluginVersion}, package.json ${pkgVersion}. Rebuild the effect (cmake --build native/build).`)
 const archs = (output('/usr/bin/lipo', ['-archs', PLUGIN_BIN]) ?? '').split(/\s+/)
 for (const want of ['arm64', 'x86_64']) if (!archs.includes(want)) fail(`ProMatch.plugin has no ${want} slice (has: ${archs.join(' ')}).`)
 run('/usr/bin/codesign', ['--verify', '--strict', PLUGIN])
@@ -79,53 +73,23 @@ const newestSource = Math.max(...sources.map((f) => statSync(join(ROOT, 'native'
 if (statSync(PLUGIN_BIN).mtimeMs < newestSource) console.warn('package-mac: ProMatch.plugin is older than native/src. Rebuild it if that is not intended.')
 
 // -------------------------------------------------------------- the panel
-run(process.execPath, ['esbuild.mjs'])
+run(process.execPath, ['scripts/package-uxp.mjs'], { env: { ...process.env, PROMATCH_UXP_VERSION: version } })
+const ccx = join(RELEASE, `ProMatch-${version}-uxp.ccx`)
+if (!existsSync(ccx)) fail(`${ccx} was not made`)
 rmSync(STAGE, { recursive: true, force: true })
-mkdirSync(join(PANEL, 'dist'), { recursive: true })
 mkdirSync(join(PAYLOAD, MEDIACORE_DIR), { recursive: true })
+mkdirSync(join(PAYLOAD, CCX_DIR), { recursive: true })
 mkdirSync(SCRIPTS, { recursive: true })
 mkdirSync(RESOURCES, { recursive: true })
-for (const f of PANEL_FILES) {
-  if (!existsSync(f)) fail(`missing ${f}`)
-  cpSync(f, join(PANEL, f), { recursive: true })
-}
-// Inside the panel folder, so the signature covers them (see package-win.mjs).
-cpSync('THIRD-PARTY-NOTICES.md', join(PANEL, 'THIRD-PARTY-NOTICES.md'))
-cpSync('LICENSE', join(PANEL, 'LICENSE.txt'))
+cpSync(ccx, join(PAYLOAD, CCX_DIR, 'ProMatch.ccx'))
+cpSync('THIRD-PARTY-NOTICES.md', join(PAYLOAD, CCX_DIR, 'THIRD-PARTY-NOTICES.md'))
+cpSync('LICENSE', join(PAYLOAD, CCX_DIR, 'LICENSE.txt'))
 // ditto keeps the bundle exactly as signed (no extended attributes added).
 run('/usr/bin/ditto', ['--norsrc', '--noextattr', PLUGIN, join(PAYLOAD, MEDIACORE_DIR, 'ProMatch.plugin')])
 
-let signed = false
-const signCmd = findTool('ZXPSIGNCMD', 'ZXPSignCmd', [join(ROOT, 'tools', 'ZXPSignCmd')])
-const cert = process.env.ZXP_CERT || join(ROOT, 'certs', 'promatch.p12')
-if (signCmd && existsSync(cert)) {
-  const passwordFile = `${cert}.password`
-  const password = process.env.ZXP_CERT_PASSWORD || (existsSync(passwordFile) ? readFileSync(passwordFile, 'utf8').trim() : '')
-  if (!password) fail(`No password for ${cert}: set ZXP_CERT_PASSWORD or write it to ${passwordFile}.`)
-  const zxp = join(RELEASE, `ProMatch-${version}-mac.zxp`)
-  rmSync(zxp, { force: true })
-  const tsa = process.env.ZXP_TSA ? ['-tsa', process.env.ZXP_TSA] : []
-  run(signCmd, ['-sign', PANEL, zxp, cert, password, ...tsa])
-  run(signCmd, ['-verify', zxp])
-  rmSync(PANEL, { recursive: true, force: true })
-  mkdirSync(PANEL, { recursive: true })
-  run('/usr/bin/ditto', ['-x', '-k', zxp, PANEL])
-  signed = true
-} else if (signCmd) {
-  // Not created here: releases should keep the Windows build's certificate
-  // (docs/RELEASING.md). Copy certs/ over from the build PC.
-  console.warn(`package-mac: ${cert} not found (copy certs/ from the Windows build machine). Building UNSIGNED.`)
-} else {
-  console.warn('package-mac: ZXPSignCmd not found (tools/ZXPSignCmd, docs/RELEASING.md). Building UNSIGNED.')
-}
-// CI (.github/workflows/mac-pkg.yml) sets this: a release must never fall back to unsigned.
-if (!signed && process.env.PROMATCH_REQUIRE_SIGNED) fail('PROMATCH_REQUIRE_SIGNED is set, but the panel could not be signed (see above).')
-if (!signed) console.warn('package-mac: the UNSIGNED package turns on PlayerDebugMode. Do not ship it.')
-
 // -------------------------------------------------------- install scripts
-// preinstall: empty the panel folder (CEP refuses a signed panel with files
-// its signature doesn't list) and remove the old effect. rm on the paths
-// themselves, so a developer's symlink is removed, not followed.
+// preinstall: remove the old effect and the CEP panel of versions before 0.4.
+// rm on the paths themselves, so a developer's symlink is removed, not followed.
 writeFileSync(
   join(SCRIPTS, 'preinstall'),
   `#!/bin/sh
@@ -135,16 +99,24 @@ rm -rf "/${MEDIACORE_DIR}/ProMatch.plugin"
 exit 0
 `,
 )
-// postinstall: unsigned builds only, PlayerDebugMode for the signed-in user.
+// postinstall: install the panel for the signed-in user with Adobe's agent
+// (UXP plugins are per user). It exits 0 even when it fails (tested on
+// Windows), so success is the plugin's folder appearing; otherwise show the
+// .ccx in the Finder to double-click.
 writeFileSync(
   join(SCRIPTS, 'postinstall'),
-  signed
-    ? '#!/bin/sh\nexit 0\n'
-    : `#!/bin/sh
-# UNSIGNED development build: let Premiere load the unsigned panel.
+  `#!/bin/sh
+# ProMatch ${version}: add the UXP panel to Premiere Pro.
+ccx="/${CCX_DIR}/ProMatch.ccx"
 user=$(stat -f%Su /dev/console)
-if [ -n "$user" ] && [ "$user" != "root" ]; then
-  for v in 9 10 11 12 13 14; do sudo -u "$user" defaults write "com.adobe.CSXS.$v" PlayerDebugMode 1; done
+[ -n "$user" ] && [ "$user" != "root" ] || exit 0
+home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
+agent="${UPIA}"
+if [ -x "$agent" ]; then
+  sudo -u "$user" "$agent" --install "$ccx" >/dev/null 2>&1
+fi
+if [ ! -d "$home/Library/Application Support/Adobe/UXP/Plugins/External/${PLUGIN_ID}_${version}" ]; then
+  sudo -u "$user" /usr/bin/open -R "$ccx"
 fi
 exit 0
 `,
@@ -182,10 +154,9 @@ writeFileSync(
   `<!doctype html><html><body style="font-family:-apple-system,sans-serif;font-size:13px">
 <p><b>ProMatch ${xml(version)}</b>: matches one camera angle's colour to another in Premiere Pro.</p>
 <p>Close Premiere Pro and Media Encoder before installing. This installs:</p>
-<ul><li>the ProMatch panel (Window ▸ Extensions ▸ ProMatch)</li>
+<ul><li>the ProMatch panel (Window ▸ UXP Plugins ▸ ${xml(PLUGIN_NAME)}), through the Creative Cloud app's plugin installer</li>
 <li>the ProMatch effect (Effects ▸ Video Effects ▸ ProMatch)</li></ul>
-<p>Needs Premiere Pro 2021 (15.0) or later and macOS 11 or later.</p>
-${signed ? '' : '<p><b>Development build:</b> the panel is unsigned and this turns on PlayerDebugMode.</p>'}
+<p>Needs Premiere Pro 25.6 or later and macOS 11 or later. If the panel doesn't appear, double-click ProMatch.ccx in /Library/Application Support/ProMatch (the Finder opens it there for you).</p>
 </body></html>
 `,
 )
@@ -229,7 +200,7 @@ writeFileSync(
 </installer-gui-script>
 `,
 )
-const out = join(RELEASE, `ProMatch-${version}-mac${signed ? '' : '-UNSIGNED'}.pkg`)
+const out = join(RELEASE, `ProMatch-${version}-mac.pkg`)
 rmSync(out, { force: true })
 run('/usr/bin/productbuild', ['--distribution', distribution, '--resources', RESOURCES, '--package-path', STAGE, out])
-console.log(`\n${out.slice(ROOT.length + 1)} (${signed ? 'signed panel' : 'UNSIGNED panel'})`)
+console.log(`\n${out.slice(ROOT.length + 1)} (effect + UXP panel)`)

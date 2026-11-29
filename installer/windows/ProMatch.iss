@@ -1,10 +1,15 @@
 ; ProMatch installer for Windows (Inno Setup 6). Build with `npm run package:win`,
-; which stages the files and passes AppVersion, StageDir, OutputDir and Signed.
+; which stages the files and passes AppVersion, StageDir and OutputDir.
 ;
-; Installs for all users (needs admin, because the effect goes under Program Files):
-;   panel  -> C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\ProMatch
+; Installs (needs admin, because the effect goes under Program Files):
 ;   effect -> C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\ProMatch\ProMatch.aex
-; User data in %APPDATA%\ProMatch and the LUTs beside projects are left alone.
+;   panel  -> the UXP plugin (ProMatch.ccx), installed for the signed-in user by
+;             Adobe's Unified Plugin Installer Agent (it lands in
+;             %APPDATA%\Adobe\UXP\Plugins\External\com.promatch.uxp_<version>).
+;             The .ccx is also kept in C:\Program Files\ProMatch, so it can be
+;             double-clicked if that agent isn't there (no Creative Cloud app).
+; The old CEP panel is removed. User data in %APPDATA%\ProMatch and the LUTs
+; beside projects are left alone.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -15,9 +20,11 @@
 #ifndef OutputDir
   #define OutputDir "..\..\release"
 #endif
-#ifndef Signed
-  #define Signed "0"
-#endif
+
+#define Upia "{commoncf64}\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
+; The UXP plugin's name in its manifest (what the agent's /remove takes) and its id.
+#define PluginName "ProMatch (UXP)"
+#define PluginId "com.promatch.uxp"
 
 [Setup]
 AppId={{B709B640-B132-4F0A-B237-1D2F497B31C4}
@@ -27,7 +34,9 @@ AppVerName=ProMatch {#AppVersion}
 AppPublisher=ThinkVP
 AppPublisherURL=https://github.com/thinkvp/ProMatch
 AppUpdatesURL=https://github.com/thinkvp/ProMatch/releases/latest
-DefaultDirName={commoncf32}\Adobe\CEP\extensions\ProMatch
+DefaultDirName={commonpf64}\ProMatch
+; Versions before 0.4 installed into the CEP extensions folder: don't reuse it.
+UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -46,29 +55,24 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "{#StageDir}\panel\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#StageDir}\panel\ProMatch.ccx"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\effect\ProMatch.aex"; DestDir: "{commonpf64}\Adobe\Common\Plug-ins\7.0\MediaCore\ProMatch"; Flags: ignoreversion
 
 [InstallDelete]
-; Start from an empty folder: a file left over from an older version isn't in
-; the new signature, and CEP then refuses to load the panel.
-Type: filesandordirs; Name: "{app}\*"
+; The CEP panel of versions before 0.4: the UXP panel replaces it.
+Type: filesandordirs; Name: "{commoncf32}\Adobe\CEP\extensions\ProMatch"
+
+[UninstallRun]
+Filename: "{#Upia}"; Parameters: "/remove ""{#PluginName}"""; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveUxpPlugin"
 
 [UninstallDelete]
 Type: dirifempty; Name: "{commonpf64}\Adobe\Common\Plug-ins\7.0\MediaCore\ProMatch"
-
-#if Signed == "0"
-[Registry]
-; Unsigned dev build only: let CEP load an unsigned panel (Premiere 2021-2026 = CSXS 9-12).
-Root: HKCU; Subkey: "Software\Adobe\CSXS.9"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
-Root: HKCU; Subkey: "Software\Adobe\CSXS.10"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
-Root: HKCU; Subkey: "Software\Adobe\CSXS.11"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
-Root: HKCU; Subkey: "Software\Adobe\CSXS.12"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
-Root: HKCU; Subkey: "Software\Adobe\CSXS.13"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
-#endif
+Type: dirifempty; Name: "{app}"
 
 [Messages]
-FinishedLabel=ProMatch is installed.%n%nStart Premiere Pro and open Window > Extensions > ProMatch. The ProMatch effect is under Video Effects > ProMatch.
+FinishedLabel=ProMatch is installed.%n%nStart Premiere Pro and open Window > UXP Plugins > {#PluginName}. The ProMatch effect is under Video Effects > ProMatch.
 
 [Code]
 function IsRunning(const ExeName: String): Boolean;
@@ -108,4 +112,25 @@ end;
 function InitializeUninstall(): Boolean;
 begin
   Result := AdobeAppsClosed();
+end;
+
+// Install the panel with Adobe's agent, as the signed-in user (UXP plugins
+// are per user). The agent exits 0 even when it fails (tested), so success
+// is the plugin's folder appearing. Otherwise say how to install it by hand.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Agent, Ccx, Installed: String;
+  Code: Integer;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  Agent := ExpandConstant('{#Upia}');
+  Ccx := ExpandConstant('{app}\ProMatch.ccx');
+  Installed := ExpandConstant('{userappdata}\Adobe\UXP\Plugins\External\{#PluginId}_{#AppVersion}');
+  WizardForm.StatusLabel.Caption := 'Installing the ProMatch panel in Premiere Pro…';
+  if FileExists(Agent) then
+    ExecAsOriginalUser(Agent, '/install "' + Ccx + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not DirExists(Installed) then
+    MsgBox('The ProMatch effect is installed, but the panel could not be added to Premiere Pro automatically'
+      + ' (it needs the Creative Cloud desktop app).' + #13#10#13#10
+      + 'To add it: open ' + ExpandConstant('{app}') + ' and double-click ProMatch.ccx.', mbInformation, MB_OK);
 end;
