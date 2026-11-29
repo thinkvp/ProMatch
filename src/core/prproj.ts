@@ -58,6 +58,142 @@ export function sequenceColourFromProject(xml: string, guid: string | null, name
   }
 }
 
+/** A media file's colour space as the project file keeps it. */
+export interface SavedMedia {
+  /** The override when there is one, else what Premiere detected. */
+  name: string
+  sceneReferred: boolean
+  overridden: boolean
+}
+
+/** A clip on one of the sequence's video tracks, as last saved. */
+export interface SavedClip {
+  /** 1-based, as the panel numbers tracks. */
+  track: number
+  /** Sequence ticks. */
+  start: number
+  end: number
+  name: string
+  scaleToFrame: boolean
+  /** Null for a nested sequence, a graphic or anything else without a video stream. */
+  media: SavedMedia | null
+}
+
+/*
+ * Each clip on a sequence's video tracks, with Scale to Frame Size and its
+ * media's colour space, which Premiere's UXP API can't read either:
+ *
+ *   VideoTrackGroup … <Track Index="0" ObjectURef="<track>"/>
+ *   <VideoClipTrack ObjectUID="<track>"> <ClipItems> … <TrackItem Index="0" ObjectRef="157"/>
+ *   <VideoClipTrackItem ObjectID="157"> <TrackItem> <Start>…</Start> <End>…</End> </TrackItem> <SubClip ObjectRef="212"/>
+ *   <SubClip ObjectID="212"> <Clip ObjectRef="320"/> <Name>…</Name>
+ *   <VideoClip ObjectID="320"> <Source ObjectRef="96"/> <ScaleToFramePolicy>1</ScaleToFramePolicy>   (absent: off)
+ *   <VideoMediaSource ObjectID="96"> <Media ObjectURef="<media>"/>
+ *   <Media ObjectUID="<media>"> <VideoStream ObjectRef="120"/>
+ *   <VideoStream ObjectID="120"> <OriginalColorSpace>{json}</…> <OverriddenColorSpace>{json}</…>
+ *     <IsColorSpacOverridden>true</IsColorSpacOverridden>             (sic, Premiere 26.3)
+ *
+ * Track item Start is left out when it is 0.
+ */
+export function sequenceClipsFromProject(xml: string, guid: string | null, name: string | null = null): SavedClip[] | null {
+  const seq = findSequence(xml, guid, name)
+  if (!seq) return null
+  const groupRef = /<TrackGroup[^>]*>\s*<First>[^<]*<\/First>\s*<Second ObjectRef="(\d+)"/.exec(seq)?.[1]
+  if (!groupRef) return null
+  const objects = new ObjectIndex(xml)
+  const group = objects.body(groupRef)
+  if (!group) return null
+  const out: SavedClip[] = []
+  for (const t of group.matchAll(/<Track Index="(\d+)" ObjectURef="([^"]+)"/g)) {
+    const items = /<ClipItems[^>]*>([\s\S]*?)<\/ClipItems>/.exec(objects.body(t[2]) ?? '')?.[1] ?? ''
+    for (const r of items.matchAll(/<TrackItem Index="\d+" ObjectRef="(\d+)"/g)) {
+      const item = objects.body(r[1])
+      if (!item) continue
+      const span = /<TrackItem Version[^>]*>([\s\S]*?)<\/TrackItem>/.exec(item)?.[1] ?? ''
+      const sub = objects.body(ref(item, 'SubClip'))
+      const clip = objects.body(ref(sub, 'Clip'))
+      if (!sub || !clip) continue
+      const stream = objects.body(ref(objects.body(uref(objects.body(ref(clip, 'Source')), 'Media')), 'VideoStream'))
+      out.push({
+        track: Number(t[1]) + 1,
+        start: Number(tagIn(span, 'Start') ?? 0),
+        end: Number(tagIn(span, 'End') ?? 0),
+        name: decodeEntities(tagIn(sub, 'Name') ?? ''),
+        scaleToFrame: tagIn(clip, 'ScaleToFramePolicy') === '1',
+        media: stream ? mediaColour(stream) : null,
+      })
+    }
+  }
+  return out
+}
+
+function mediaColour(stream: string): SavedMedia | null {
+  const profile = (t: string): string | null => {
+    try {
+      const v = JSON.parse(decodeEntities(tagIn(stream, t) ?? 'null')) as { baseColorProfile?: { colorProfileName?: string } } | null
+      return v?.baseColorProfile?.colorProfileName ?? null
+    } catch {
+      return null
+    }
+  }
+  const overridden = tagIn(stream, 'IsColorSpacOverridden') === 'true' || tagIn(stream, 'IsColorSpaceOverridden') === 'true'
+  const raw = (overridden ? profile('OverriddenColorSpace') : null) ?? profile('OriginalColorSpace')
+  if (!raw) return null
+  return { ...describeColourSpace(raw), overridden }
+}
+
+/*
+ * Premiere names most spaces ("Sony S-Log3/S-Gamut3.Cine", "ACEScct"), but
+ * some media it describes by code points instead:
+ * "<primaries>,<transfer>,<matrix>,<range>,YCC,<bits>,Scene-Referred". The
+ * ones CEP's getColorSpace() has been seen to name are listed; the rest are
+ * named by how they're referred.
+ */
+const CODED: Record<string, string> = {
+  '1012,1001': 'Sony S-Log3/S-Gamut3.Cine', // C0779.MP4 (A7S III), Premiere 26.3
+}
+
+export function describeColourSpace(raw: string): { name: string; sceneReferred: boolean } {
+  const coded = /^(\d+),(\d+),\d+,[^,]*,[^,]*,[^,]*,(Scene|Display)-Referred$/i.exec(raw.trim())
+  if (coded) {
+    const scene = coded[3].toLowerCase() === 'scene'
+    return { name: CODED[`${coded[1]},${coded[2]}`] ?? (scene ? 'scene-referred (log) media' : 'display-referred media'), sceneReferred: scene }
+  }
+  const named = /(Scene|Display)-Referred/i.exec(raw)
+  if (named) return { name: raw.replace(/,.*$/, ''), sceneReferred: named[1].toLowerCase() === 'scene' }
+  // Log curves, ACES and linear spaces are scene-referred; Rec. 709, sRGB, P3,
+  // HLG and PQ display-referred (as CEP's isSceneReferred reports them).
+  return { name: raw, sceneReferred: /log|aces|linear|scene/i.test(raw) }
+}
+
+/** Where each top-level object (ObjectID / ObjectUID) starts; bodies are cut out when asked for. */
+class ObjectIndex {
+  private readonly at = new Map<string, { tag: string; start: number }>()
+  constructor(private readonly xml: string) {
+    for (const m of xml.matchAll(/<(\w+) Object(?:ID|UID)="([^"]+)"[^>]*>/g)) {
+      if (!this.at.has(m[2])) this.at.set(m[2], { tag: m[1], start: m.index! + m[0].length })
+    }
+  }
+  body(id: string | null): string | null {
+    const o = id ? this.at.get(id) : undefined
+    if (!o) return null
+    const end = this.xml.indexOf(`</${o.tag}>`, o.start)
+    return end < 0 ? null : this.xml.slice(o.start, end)
+  }
+}
+
+function ref(body: string | null, tag: string): string | null {
+  return body ? (new RegExp(`<${tag} ObjectRef="(\\d+)"`).exec(body)?.[1] ?? null) : null
+}
+
+function uref(body: string | null, tag: string): string | null {
+  return body ? (new RegExp(`<${tag} ObjectURef="([^"]+)"`).exec(body)?.[1] ?? null) : null
+}
+
+function tagIn(body: string, tag: string): string | null {
+  return new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)?.[1] ?? null
+}
+
 function findSequence(xml: string, guid: string | null, name: string | null): string | null {
   const re = /<Sequence ObjectUID="([^"]+)"[^>]*>([\s\S]*?)<\/Sequence>/g
   let byName: string | null = null

@@ -85,6 +85,36 @@ interface Clip {
   name: string
 }
 
+/**
+ * A clip as the project was last saved (core/prproj.ts SavedClip, sent by the
+ * panel: host.ts savedClips), for what this API can't read: Scale to Frame
+ * Size and the media's colour space.
+ */
+interface Saved {
+  track: number
+  start: number
+  end: number
+  name: string
+  scaleToFrame: boolean
+  media: { name: string; sceneReferred: boolean; overridden: boolean } | null
+}
+
+/**
+ * The saved entry for live clip `c`: on the same track with the same start,
+ * else on the same track under `pos` with the same name (trimmed since).
+ * Null when nothing was sent or it has moved since the save.
+ */
+async function savedFor(saved: Saved[] | undefined, c: Clip, pos: number): Promise<Saved | null> {
+  if (!Array.isArray(saved) || !saved.length) return null
+  const track = c.track + 1
+  const start = ticksOf(await c.item.getStartTime())
+  return (
+    saved.find((s) => s.track === track && s.start === start) ??
+    saved.find((s) => s.track === track && s.name === c.name && s.start <= pos && pos < s.end) ??
+    null
+  )
+}
+
 /** The clip on `track` under sequence time `pos` (ticks), else null. */
 async function clipAt(track: any, pos: number, t: number): Promise<Clip | null> {
   const items: any[] = track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) ?? []
@@ -222,10 +252,14 @@ interface Fit {
  * the sequence frame when Motion shows only part of it (16:9 footage in a
  * 9:16 sequence) or smaller than it could, turned 90° when that fits
  * bigger. Motion by index (0 Position, 1 Scale, 2 Scale Width, 3 uniform,
- * 4 Rotation, 5 Anchor Point, 7-10 crops). Scale to Frame Size can't be
- * read in UXP: taken as off (`stfUnknown`), the default.
+ * 4 Rotation, 5 Anchor Point, 7-10 crops). UXP can't read Scale to Frame
+ * Size or switch it, so `stf` comes from the saved project (off when it
+ * isn't known). host.jsx switches it off for the refit; here, with it on,
+ * Motion's scale is worked out on the fitted frame instead, which puts the
+ * clip in the same place (Premiere resamples it to the sequence frame first,
+ * so a large clip loses some detail in the capture).
  */
-async function fitWhole(project: any, seq: any, item: any, pos: number): Promise<Fit | { keyframed: true } | null> {
+async function fitWhole(project: any, seq: any, item: any, pos: number, stf = false): Promise<Fit | { keyframed: true } | null> {
   const media = await mediaSize(item)
   if (!media) return null
   const chain = await item.getComponentChain()
@@ -249,7 +283,8 @@ async function fitWhole(project: any, seq: any, item: any, pos: number): Promise
   const Sh = Number(size.height)
   const Cw = media.width * media.par
   const Ch = media.height
-  const g = 1 // Scale to Frame Size taken as off (see above)
+  // The frame Motion scales: with Scale to Frame Size, the clip's fitted to the sequence's.
+  const g = stf ? Math.min(Sw / Cw, Sh / Ch) : 1
   // Never past 100%: upscaling adds no detail.
   const f0 = Math.min(Sw / Cw, Sh / Ch, 1)
   const f90 = Math.abs(spar - 1) < 0.001 ? Math.min(Sw / Ch, Sh / Cw, 1) : 0
@@ -280,8 +315,8 @@ async function fitWhole(project: any, seq: any, item: any, pos: number): Promise
   const wanted: Array<[number, ParamValue]> = [
     [5, [0.5, 0.5]],
     [0, [0.5, 0.5]],
-    [1, f * 100],
-    [2, f * 100],
+    [1, (f / g) * 100],
+    [2, (f / g) * 100],
     [4, turn ? 90 : 0], // positive is clockwise (tested 27.0.0, CEP)
     ...[7, 8, 9, 10].filter((i) => i < motion.getParamCount()).map((i) => [i, 0] as [number, ParamValue]),
   ]
@@ -326,7 +361,7 @@ async function vignette(item: any, comps: ComponentInfo[], at: number): Promise<
   return null
 }
 
-async function clipInfo(c: Clip, pos: number): Promise<Record<string, unknown>> {
+async function clipInfo(c: Clip, pos: number, saved: Saved | null = null): Promise<Record<string, unknown>> {
   let multicam = false
   try {
     const pi = await c.item.getProjectItem()
@@ -352,8 +387,9 @@ async function clipInfo(c: Clip, pos: number): Promise<Record<string, unknown>> 
     track: c.track + 1,
     multicam,
     effects: effectNames(comps),
-    // UXP has no media colour space getter yet (CEP: projectItem.getColorSpace()).
-    media: null,
+    // UXP has no media colour space getter (CEP: projectItem.getColorSpace()):
+    // as last saved, when the panel found the clip in the project file.
+    media: saved?.media ? { name: saved.media.name, sceneReferred: saved.media.sceneReferred, fromProject: true } : null,
     vignette: vig,
     colorMode: comps.some((x) => x.matchName === COLOR_MODE_MATCH),
   }
@@ -609,7 +645,7 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
    * above it hidden, its own track shown and its ProMatch Amounts at 0 for
    * the export, all put back after it.
    */
-  async PM_captureFrame(a: { path: string; raw?: boolean; pattern?: number }) {
+  async PM_captureFrame(a: { path: string; raw?: boolean; pattern?: number; saved?: Saved[] }) {
     const { project, seq } = await context()
     if (a.pattern) return capturePattern(seq, a.path, Math.round(Number(a.pattern)))
     const time = await seq.getPlayerPosition()
@@ -619,12 +655,13 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     const height = Math.round(Number(size.height))
     const tracks = await videoTracks(seq)
     const pick = a.raw ? await cameraClip(tracks, pos) : await topClip(tracks, pos)
+    const saved = pick ? await savedFor(a.saved, pick, pos) : null
     const info: Record<string, any> = {
       timecode: await timecode(seq, time),
       sequence: String(seq.name),
       width,
       height,
-      clip: pick ? await clipInfo(pick, pos) : null,
+      clip: pick ? await clipInfo(pick, pos, saved) : null,
     }
     if (!a.raw || !pick) {
       await exportFrame(seq, time, a.path, width, height)
@@ -667,7 +704,7 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
       }
       await setParams(project, await refind(tracks, pick, pos), 'ProMatch: capture without the match', restore.map(([k, pi]) => [k, pi, 0]))
       try {
-        fit = await fitWhole(project, seq, await refind(tracks, pick, pos), pos)
+        fit = await fitWhole(project, seq, await refind(tracks, pick, pos), pos, saved?.scaleToFrame === true)
       } catch (e) {
         fitError = (e as Error).message
       }
@@ -912,9 +949,10 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
    * As host.jsx PM_clipGeometry: how the clip that will show match `id`'s
    * pattern sits in the sequence frame. Media size from the clip's project
    * metadata (VideoInfo, as host.jsx); Scale to Frame Size has no UXP getter,
-   * so scaleToFrame is null and the panel tries both placements.
+   * so it comes from the saved project (`saved`), and is null when the clip
+   * isn't found there: the panel then tries both placements.
    */
-  async PM_clipGeometry(a: { id?: number }) {
+  async PM_clipGeometry(a: { id?: number; saved?: Saved[] }) {
     const { seq } = await context()
     const size = await seq.getFrameSize()
     let par = 1
@@ -935,6 +973,8 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     const pick = a.id ? await patternClip(tracks, pos, Math.round(Number(a.id))) : await topClip(tracks, pos)
     if (!pick) return out
     out.clip = { name: pick.name, track: pick.track + 1 }
+    const saved = await savedFor(a.saved, pick, pos)
+    if (saved) out.scaleToFrame = saved.scaleToFrame
     const item = await refind(tracks, pick, pos)
     out.media = await mediaSize(item)
     try {

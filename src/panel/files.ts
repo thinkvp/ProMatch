@@ -13,7 +13,7 @@
  */
 import type { ColourSetup } from '../core/calibrate.ts'
 import { stripColourChunks } from '../core/png.ts'
-import { sequenceColourFromProject } from '../core/prproj.ts'
+import { type SavedClip, sequenceClipsFromProject, sequenceColourFromProject } from '../core/prproj.ts'
 import { call, inUxp } from './bridge.ts'
 
 /** What the backend says about where things are. */
@@ -423,6 +423,15 @@ async function projectXml(projectPath: string): Promise<string> {
  */
 export async function projectSequenceColour(projectPath: string, guid: string | null, name: string | null): Promise<ColourSetup | null> {
   return sequenceColourFromProject(await projectXml(projectPath), guid, name)
+}
+
+/**
+ * The sequence's video clips as last saved, with Scale to Frame Size and
+ * their media's colour space (core/prproj.ts sequenceClipsFromProject), for
+ * the UXP build. null when the file doesn't have the sequence.
+ */
+export async function projectSequenceClips(projectPath: string, guid: string | null, name: string | null): Promise<SavedClip[] | null> {
+  return sequenceClipsFromProject(await projectXml(projectPath), guid, name)
 }
 
 /**

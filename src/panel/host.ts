@@ -13,6 +13,7 @@
  */
 
 import type { ClipGeometry, ColourSetup } from '../core/calibrate.ts'
+import type { SavedClip } from '../core/prproj.ts'
 import * as bridge from './bridge.ts'
 import * as files from './files.ts'
 
@@ -43,8 +44,8 @@ export interface CaptureClip {
   vignette?: number | null
   /** Has a Color Mode Effect (Premiere 27): rendered after ProMatch, opaque to scripting, and possibly empty. */
   colorMode?: boolean
-  /** The media's colour space; scene-referred = log or raw. */
-  media?: { name: string; sceneReferred: boolean } | null
+  /** The media's colour space; scene-referred = log or raw. UXP build: as last saved (`fromProject`), else null. */
+  media?: { name: string; sceneReferred: boolean; fromProject?: boolean } | null
   /** Captured alone: its ProMatch effects at 0% and the tracks above it hidden for the capture. */
   raw?: boolean
   /** Tracks (V numbers) hidden for the capture. */
@@ -177,8 +178,28 @@ export async function diagnose(): Promise<string> {
 }
 
 export const projectInfo = () => call<{ name: string | null; path: string | null }>('PM_projectInfo')
+
+/**
+ * UXP build: the active sequence's video clips as the project was last saved
+ * (files.ts projectSequenceClips), for what Premiere's UXP API can't read:
+ * Scale to Frame Size and the media's colour space. The plugin matches them
+ * to the live clips by track and start (premiere.ts savedFor). Empty in CEP,
+ * or when the project or the sequence isn't saved.
+ */
+async function savedClips(): Promise<SavedClip[]> {
+  if (platform !== 'uxp') return []
+  try {
+    const path = (await projectInfo()).path
+    if (!path) return []
+    const live = await call<{ sequence: string; guid?: string | null }>('PM_sequenceColour')
+    return (await files.projectSequenceClips(path, live.guid ?? null, live.sequence)) ?? []
+  } catch {
+    return []
+  }
+}
+
 /** The frame at the playhead: the camera's clip alone, without ProMatch (PM_captureFrame). */
-export const captureFrame = (path: string) => call<CaptureInfo>('PM_captureFrame', { path, raw: true })
+export const captureFrame = async (path: string) => call<CaptureInfo>('PM_captureFrame', { path, raw: true, saved: await savedClips() })
 /**
  * The frame at the playhead for calibration: the clip showing match `id`'s
  * test pattern with the tracks above it hidden, otherwise as the Program
@@ -239,7 +260,7 @@ export async function sequenceColour(): Promise<SequenceColour & { fromProject?:
 /** Premiere's Display Color Management preference as it is now; null when it can't be read. */
 export const displayColourManagement = () => call<boolean | null>('PM_displayColourManagement')
 /** How the clip that will show match `id`'s calibration pattern sits in the sequence frame (PM_clipGeometry). */
-export const clipGeometry = (id: number) => call<ClipGeometry>('PM_clipGeometry', { id })
+export const clipGeometry = async (id: number) => call<ClipGeometry>('PM_clipGeometry', { id, saved: await savedClips() })
 
 /** UXP build: every link the project's clips use (PM_linksInUse), for pruning old link files. */
 export const linksInUse = () => call<number[]>('PM_linksInUse')

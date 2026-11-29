@@ -20,7 +20,7 @@ import type { FaceMesh } from '../src/core/faces.ts'
 import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
 import { type ClipGeometry, PROBE_N, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
-import { sequenceColourFromProject } from '../src/core/prproj.ts'
+import { describeColourSpace, sequenceClipsFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
 import { stripColourChunks } from '../src/core/png.ts'
 import { captureFitTests } from './capture-fit.ts'
 import { cameraB } from './synthetic.ts'
@@ -703,6 +703,66 @@ ${inner}
   check('  ...found by name when the GUID is not (entities in names too)', sequenceColourFromProject(xml, null, 'Interview & B-roll')?.working.name === 'Rec. 709')
   check('  ...and null for a sequence the file does not have', sequenceColourFromProject(xml, 'nope', 'Nope') === null)
   check('  ...ACEScct needs calibrating, plain Rec. 709 does not', needsCalibration(a!) && !needsCalibration({ ...r!, linearComposite: false }))
+}
+
+{
+  // Clips from a saved .prproj (UXP build): Scale to Frame Size and media colour, shapes as Premiere 26.3 writes them.
+  const item = (id: number, sub: number, start: number | null, end: number) => `	<VideoClipTrackItem ObjectID="${id}" ClassID="c" Version="8">
+		<ClipTrackItem Version="8">
+			<TrackItem Version="4">
+				<Node Version="1"><ID>1</ID></Node>
+${start === null ? '' : `				<Start>${start}</Start>\n`}				<End>${end}</End>
+			</TrackItem>
+			<SubClip ObjectRef="${sub}"/>
+		</ClipTrackItem>
+	</VideoClipTrackItem>`
+  const sub = (id: number, clip: number, name: string) => `	<SubClip ObjectID="${id}" ClassID="s" Version="6"><Clip ObjectRef="${clip}"/><Name>${name}</Name></SubClip>`
+  const clip = (id: number, source: number, stf: boolean) => `	<VideoClip ObjectID="${id}" ClassID="v" Version="11">
+		<Clip Version="18"><Source ObjectRef="${source}"/><InPoint>0</InPoint></Clip>
+${stf ? '		<ScaleToFramePolicy>1</ScaleToFramePolicy>\n' : ''}	</VideoClip>`
+  const source = (id: number, media: string) => `	<VideoMediaSource ObjectID="${id}" ClassID="m" Version="2"><MediaSource Version="4"><Content Version="10"></Content><Media ObjectURef="${media}"/></MediaSource></VideoMediaSource>`
+  const media = (uid: string, stream: number) => `	<Media ObjectUID="${uid}" ClassID="md" Version="30"><VideoStream ObjectRef="${stream}"/><Title>x</Title></Media>`
+  const stream = (id: number, original: string, override?: string) => `	<VideoStream ObjectID="${id}" ClassID="vs" Version="22">
+${override ? `		<OverriddenColorSpace>{"baseColorProfile":{"colorProfileName":"${override}"},"baseProfileType":1}</OverriddenColorSpace>\n` : ''}		<OriginalColorSpace>{"baseColorProfile":{"colorProfileData":"AQAAAP////8=","colorProfileName":"${original}"},"baseProfileType":1}</OriginalColorSpace>
+${override ? '		<IsColorSpacOverridden>true</IsColorSpacOverridden>\n' : ''}	</VideoStream>`
+  const track = (uid: string, items: number[]) => `	<VideoClipTrack ObjectUID="${uid}" ClassID="t" Version="1"><ClipTrack Version="2">
+			<ClipItems Version="3"><TrackItems Version="1">${items.map((r, i) => `<TrackItem Index="${i}" ObjectRef="${r}"/>`).join('')}</TrackItems></ClipItems>
+			<TransitionItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="999"/></TrackItems></TransitionItems>
+		</ClipTrack></VideoClipTrack>`
+  const xml = `<PremiereData>
+	<Sequence ObjectUID="seq-1" ClassID="y" Version="12"><Name>Edit</Name><TrackGroups Version="1"><TrackGroup Version="1" Index="0"><First>{a}</First><Second ObjectRef="50"/></TrackGroup></TrackGroups></Sequence>
+	<VideoTrackGroup ObjectID="50" ClassID="g" Version="13"><TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="t-1"/><Track Index="1" ObjectURef="t-2"/></Tracks></TrackGroup></VideoTrackGroup>
+${track('t-1', [10])}
+${track('t-2', [11, 12])}
+${item(10, 20, null, 1000)}
+${item(11, 21, 100, 500)}
+${item(12, 22, 600, 900)}
+${sub(20, 30, 'A001.MXF')}
+${sub(21, 31, 'C0779.MP4')}
+${sub(22, 32, 'Title &amp; logo')}
+${clip(30, 40, false)}
+${clip(31, 41, true)}
+${clip(32, 42, false)}
+${source(40, 'm-1')}
+${source(41, 'm-2')}
+	<SequenceSource ObjectID="42" ClassID="ss" Version="1"><Sequence ObjectURef="seq-1"/></SequenceSource>
+${media('m-1', 60)}
+${media('m-2', 61)}
+${stream(60, 'Sony S-Log3/S-Gamut3.Cine')}
+${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
+</PremiereData>`
+  const clips = sequenceClipsFromProject(xml, 'seq-1')
+  const [a, b, c] = clips ?? []
+  check('prproj clips: every video clip, by track, start (absent = 0) and end', clips?.length === 3 && a.track === 1 && a.start === 0 && a.end === 1000 && b.track === 2 && b.start === 100 && c.start === 600, JSON.stringify(clips))
+  check('  ...Scale to Frame Size from ScaleToFramePolicy', !a.scaleToFrame && b.scaleToFrame && !c.scaleToFrame)
+  check('  ...the detected colour space, scene-referred for log', a.media?.name === 'Sony S-Log3/S-Gamut3.Cine' && a.media.sceneReferred && !a.media.overridden, JSON.stringify(a.media))
+  check('  ...an override wins over what was detected', b.media?.name === 'Rec. 709' && !b.media.sceneReferred && b.media.overridden, JSON.stringify(b.media))
+  check('  ...a nest has no media colour; names lose their entities', c.media === null && c.name === 'Title & logo')
+  check('  ...found by name too, null for a sequence the file does not have', sequenceClipsFromProject(xml, null, 'Edit')?.length === 3 && sequenceClipsFromProject(xml, 'nope', 'Nope') === null)
+  const coded = describeColourSpace('1012,1001,1,Full,YCC,10-bit,Scene-Referred')
+  const unknown = describeColourSpace('9,9,1,Full,YCC,10-bit,Scene-Referred')
+  check('colour space names: code points named when known, else by how they are referred', coded.name === 'Sony S-Log3/S-Gamut3.Cine' && coded.sceneReferred && unknown.sceneReferred && /scene-referred/.test(unknown.name), JSON.stringify([coded, unknown]))
+  check('  ...display-referred spaces are not scene-referred', !describeColourSpace('BT.709,8-bit,Display-Referred').sceneReferred && describeColourSpace('BT.709,8-bit,Display-Referred').name === 'BT.709' && !describeColourSpace('Rec. 2100 HLG').sceneReferred && describeColourSpace('ARRI LogC3').sceneReferred)
 }
 
 {

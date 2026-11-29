@@ -9,7 +9,8 @@
 
   Serve the repo root (the "panel-static" preview, or python -m http.server)
   after npm run build:uxp, and open /uxp/harness.html.
-  window.harness.disk holds the files; harness.reload() restarts the panel on
+  window.harness.disk holds the files, harness.hostOps the fake Premiere
+  (replace one to see what the panel sends); harness.reload() restarts the panel on
   the same disk (session restore).
 -->
 <head>
@@ -106,7 +107,7 @@
       frame.srcdoc = html
     }
     put(PROJECT, btoa('not a real project'))
-    window.harness = { disk, calls, reload: load }
+    window.harness = { disk, calls, hostOps, reload: load }
     load()
   </script>
 </body>
