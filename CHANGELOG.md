@@ -20,6 +20,11 @@ the update check compares it with the version the panel was built with.
     nothing is left (it used to warn whenever the effect was there).
 - **A shorter Apply result.** The LUT copy's path moved to the Log (Copy path still has it),
   and the multicam tip shows only for multicam clips.
+- **The "still log" check knows when Premiere converts log itself**: with Color Manage Auto
+  Detected Log and Raw Media on (read from the saved project, for the sequence or else the
+  project), or a clip's colour space set by hand in Modify ▸ Color. A bare clip is then
+  converted, and a LUT on the other clip is flagged as a possible second conversion instead of
+  calling the bare one "still log".
 - **An empty Lumetri isn't a log conversion.** The "still log" check took any effect as one; it
   now reads which LUTs each clip's Lumetri Color uses from the saved project.
 

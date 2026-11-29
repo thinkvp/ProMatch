@@ -400,7 +400,7 @@ async function clipInfo(c: Clip, pos: number, saved?: Saved | null): Promise<Rec
     effects: effectNames(comps),
     // UXP has no media colour space getter (CEP: projectItem.getColorSpace()):
     // as last saved, when the panel found the clip in the project file.
-    media: saved?.media ? { name: saved.media.name, sceneReferred: saved.media.sceneReferred, fromProject: true } : null,
+    media: saved?.media ? { name: saved.media.name, sceneReferred: saved.media.sceneReferred, overridden: saved.media.overridden, fromProject: true } : null,
     notSaved: saved === null,
     // Its Lumetris' LUTs, which this API can't read: as last saved, and only
     // while it has as many Lumetris as then (else one came or went since).

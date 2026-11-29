@@ -25,7 +25,7 @@ import {
 import { suggestFromMatches } from '../core/geo-auto.ts'
 import { type Calibration, type ClipGeometry, type ColourSetup, PROBE_N, type ProbePlacement, isIdentity, needsCalibration, probePlacement, probeText, readProbe, setupKey, setupName, workingLut } from '../core/calibrate.ts'
 import { type FracRect, cropBox, turnBack } from '../core/capture.ts'
-import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModePhrase, colorModeUnknown } from '../core/colormode.ts'
+import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModePhrase, colorModeUnknown, premiereConverts } from '../core/colormode.ts'
 import type { ColorModeOp } from '../core/prproj.ts'
 import { type Lut3D, applyLutToPixels, bakeLut, toCube, toEmbeddedText } from '../core/lut.ts'
 import {
@@ -852,7 +852,8 @@ Captured in ${setupName(colour)} colour management` : ''}`
    */
   private unconverted(): string | null {
     const seqOps = this.sequenceColorMode()
-    const check = checkLogConversion(this.frames.source?.clip, this.frames.target?.clip, seqOps)
+    const logCm = this.logColourManagement()
+    const check = checkLogConversion(this.frames.source?.clip, this.frames.target?.clip, seqOps, logCm)
     if (!check) return null
     // Its LUTs, saying where each is.
     const where = (c: host.CaptureClip) => {
@@ -865,24 +866,42 @@ Captured in ${setupName(colour)} colour management` : ''}`
       const c = this.frames[check.clip]!.clip!
       const o = this.frames[check.other]!.clip!
       const seqName = (this.frames.target?.colour as host.SequenceColour | undefined)?.sequence ?? 'The sequence'
+      const first =
+        check.by === 'sequence'
+          ? `${escapeHtml(seqName)}'s Color Mode Effect converts every clip (${check.sequenceLuts.map(escapeHtml).join(', ')})`
+          : logCm
+            ? `Premiere already converts log media in ${escapeHtml(seqName)} (<b>Color Manage Auto Detected Log and Raw Media</b> is on)`
+            : `Premiere already converts both clips (their colour space is set by hand, Modify ▸ Color)`
       return (
-        `<b>The ${check.clip} may be converted from log twice.</b> ${escapeHtml(seqName)}'s Color Mode Effect converts every clip (${check.sequenceLuts.map(escapeHtml).join(', ')}), ` +
-        `and ${escapeHtml(c.name)} also has ${where(c)}; ${escapeHtml(o.name)} has only the sequence's (as the project was last saved). ` +
+        `<b>The ${check.clip} may be converted from log twice.</b> ${first}, ` +
+        `and ${escapeHtml(c.name)} also has ${where(c)}; ${escapeHtml(o.name)} has only ${check.by === 'sequence' ? "the sequence's" : "Premiere's"} (as the project was last saved). ` +
         `If that's a log conversion too, take it off ${escapeHtml(c.name)}, save the project and capture the ${check.clip} again.`
       )
     }
     const has = this.frames[check.has]!.clip!
     const bare = this.frames[check.bare]!.clip!
     const lut = clipLuts(has)[0]
+    // Converted by Premiere: its colour space set by hand (the log setting is the same for both).
+    const byPremiere = !lut && !(has.effects ?? []).length && premiereConverts(has, logCm)
     const bareEmpty = (bare.effects ?? []).length > 0 || (bare.colorModeOps?.length ?? 0) > 0
     return (
       `<b>The ${check.bare} is still log.</b> ` +
-      (lut ? `${escapeHtml(has.name)} has ${where(has)}, ` : `${escapeHtml(has.name)} has ${escapeHtml(has.effects!.join(', '))} on it, `) +
+      (lut
+        ? `${escapeHtml(has.name)} has ${where(has)}, `
+        : byPremiere
+          ? `Premiere converts ${escapeHtml(has.name)} (its colour space is set to ${escapeHtml(has.media!.name)} in Modify ▸ Color), `
+          : `${escapeHtml(has.name)} has ${escapeHtml(has.effects!.join(', '))} on it, `) +
       (bareEmpty ? `${escapeHtml(bare.name)} has no LUT (as the project was last saved)` : `${escapeHtml(bare.name)} has nothing`) +
       `, and both are ${escapeHtml(bare.media!.name)}. Give ${escapeHtml(bare.name)} the same conversion ` +
-      `(${lut ? `${escapeHtml(lut.name)} in ${lut.where === 'colorMode' ? 'a Color Mode LUT operation' : 'Lumetri'}` : this.premiere >= 27 ? 'the same LUT, or the same colour setup' : 'e.g. the same LUT in Lumetri'}), ` +
+      `(${lut ? `${escapeHtml(lut.name)} in ${lut.where === 'colorMode' ? 'a Color Mode LUT operation' : 'Lumetri'}` : byPremiere ? `set its colour space the same way` : this.premiere >= 27 ? 'the same LUT, or the same colour setup' : 'e.g. the same LUT in Lumetri'}), ` +
       `${bareEmpty ? 'save the project, ' : ''}then capture the ${check.bare} again: ProMatch matches two cameras, it can't do the log conversion as well.`
     )
+  }
+
+  /** Whether Premiere converted log media itself when the frames were captured (target first); null when not known. */
+  private logColourManagement(): boolean | null {
+    const of = (r: Role) => (this.frames[r]?.colour as host.SequenceColour | null | undefined)?.logColourManagement ?? null
+    return of('target') ?? of('source')
   }
 
   /** The sequence's own Color Mode operations, as when the frames were captured (target first). */

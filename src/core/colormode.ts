@@ -37,7 +37,7 @@ export interface ConvClip {
   luts?: string[] | null
   colorMode?: boolean
   colorModeOps?: ColorModeOp[]
-  media?: { name: string; sceneReferred: boolean } | null
+  media?: { name: string; sceneReferred: boolean; overridden?: boolean } | null
 }
 
 /** A clip whose Color Mode Effect's operations aren't known (not in the saved project as it is now). */
@@ -56,28 +56,45 @@ export type Role = 'source' | 'target'
 export type LogCheck =
   /** Log on both, converted on one side only: `bare` is still log. */
   | { kind: 'unconverted'; has: Role; bare: Role }
-  /** The sequence converts every clip, and `clip` has a LUT of its own too (the other side doesn't). */
-  | { kind: 'twice'; clip: Role; other: Role; sequenceLuts: string[] }
+  /**
+   * Premiere already converts both (`by`: the sequence's Color Mode LUT, or
+   * its colour management: the log setting, or the media's colour space set
+   * by hand), and `clip` has a LUT of its own too (the other side doesn't).
+   */
+  | { kind: 'twice'; clip: Role; other: Role; by: 'sequence' | 'premiere'; sequenceLuts: string[] }
+
+/** Premiere converts this clip's log itself: its colour space set by hand, else the sequence's log setting. */
+export const premiereConverts = (c: ConvClip, logColourManagement: boolean | null | undefined): boolean =>
+  c.media?.overridden ? !!c.media.sceneReferred : logColourManagement === true
 
 /*
- * Both frames log media, and their conversions don't agree. Without a
- * sequence LUT: converted = a LUT (Lumetri or Color Mode) or any other
- * effect, as before Color Mode; a Lumetri known to have no LUT isn't one.
- * With one (a Color Mode Sequence Style, say), both are converted by it, so
- * a clip LUT on one side only may be a second conversion. Null when fine or
- * not known (a Color Mode Effect whose operations ProMatch can't see).
+ * Both frames log media, and their conversions don't agree. A clip is
+ * converted before ProMatch sees it by Premiere (premiereConverts), by the
+ * sequence's Color Mode LUT, or by its own effects: a LUT (Lumetri or Color
+ * Mode) or any other effect, as before Color Mode; a Lumetri known to have
+ * no LUT isn't one. Converted on one side only: the other is still log.
+ * Converted by Premiere or the sequence on both, with a clip LUT on one side
+ * only: that may be a second conversion. Null when fine or not known (a
+ * Color Mode Effect whose operations ProMatch can't see).
  */
-export function checkLogConversion(s: ConvClip | null | undefined, t: ConvClip | null | undefined, sequenceOps: ColorModeOp[] | null | undefined): LogCheck | null {
+export function checkLogConversion(
+  s: ConvClip | null | undefined,
+  t: ConvClip | null | undefined,
+  sequenceOps: ColorModeOp[] | null | undefined,
+  logColourManagement: boolean | null = null,
+): LogCheck | null {
   if (!s?.effects || !t?.effects || !s.media?.sceneReferred || !t.media?.sceneReferred) return null
   const seq = activeLuts(sequenceOps)
-  if (seq.length) {
+  const base = (c: ConvClip) => seq.length > 0 || premiereConverts(c, logColourManagement)
+  const by = seq.length ? 'sequence' : 'premiere'
+  if (base(s) && base(t)) {
     const ls = clipLuts(s).length
     const lt = clipLuts(t).length
-    if (ls && !lt && !colorModeUnknown(t)) return { kind: 'twice', clip: 'source', other: 'target', sequenceLuts: seq }
-    if (lt && !ls && !colorModeUnknown(s)) return { kind: 'twice', clip: 'target', other: 'source', sequenceLuts: seq }
+    if (ls && !lt && !colorModeUnknown(t)) return { kind: 'twice', clip: 'source', other: 'target', by, sequenceLuts: seq }
+    if (lt && !ls && !colorModeUnknown(s)) return { kind: 'twice', clip: 'target', other: 'source', by, sequenceLuts: seq }
     return null
   }
-  const converted = (c: ConvClip): boolean => c.effects!.length - (c.luts ? (c.lumetri ?? 0) : 0) > 0 || clipLuts(c).length > 0
+  const converted = (c: ConvClip): boolean => base(c) || c.effects!.length - (c.luts ? (c.lumetri ?? 0) : 0) > 0 || clipLuts(c).length > 0
   if (converted(s) && !converted(t) && !colorModeUnknown(t)) return { kind: 'unconverted', has: 'source', bare: 'target' }
   if (converted(t) && !converted(s) && !colorModeUnknown(s)) return { kind: 'unconverted', has: 'target', bare: 'source' }
   return null

@@ -57,7 +57,7 @@ export interface CaptureClip {
    */
   colorModeOps?: ColorModeOp[]
   /** The media's colour space; scene-referred = log or raw. UXP build: as last saved (`fromProject`), else null. */
-  media?: { name: string; sceneReferred: boolean; fromProject?: boolean } | null
+  media?: { name: string; sceneReferred: boolean; fromProject?: boolean; overridden?: boolean } | null
   /** UXP build: not in the saved project as it is now, so no media colour space or Scale to Frame Size. */
   notSaved?: boolean
   /** Captured alone: its ProMatch effects at 0% and the tracks above it hidden for the capture. */
@@ -232,6 +232,8 @@ export function fromProject(clip: CaptureClip, saved: SavedClip[]): void {
   if (!s) return
   if (clip.luts === undefined && clip.lumetri !== undefined && s.lumetri === clip.lumetri) clip.luts = s.luts
   if (clip.colorMode && s.colorMode) clip.colorModeOps = s.colorMode
+  // Set by hand (Modify ▸ Color): Premiere converts it whatever the log setting (CEP's getColorSpace doesn't say).
+  if (clip.media && s.media && clip.media.overridden === undefined) clip.media.overridden = s.media.overridden
 }
 /**
  * The frame at the playhead for calibration: the clip showing match `id`'s
@@ -276,6 +278,8 @@ export interface SequenceColour extends ColourSetup {
   sequence: string
   /** Premiere 27: the sequence's own Color Mode Effect's operations, as last saved; null when none (or not known). */
   colorMode?: ColorModeOp[] | null
+  /** Color Manage Auto Detected Log and Raw Media, as last saved: Premiere converts log media itself; null when not known. */
+  logColourManagement?: boolean | null
 }
 
 /**
@@ -289,10 +293,11 @@ export async function sequenceColour(): Promise<SequenceColour & { fromProject?:
   const path = (await projectInfo().catch(() => ({ path: '' }))).path
   // Premiere 27: the sequence's own Color Mode Effect, as last saved (both builds).
   const colorMode = path ? await files.projectSequenceColorMode(path, live.guid ?? null, live.sequence).catch(() => null) : null
-  if (platform !== 'uxp') return { ...live, colorMode }
+  const logColourManagement = path ? await files.projectLogColourManagement(path, live.guid ?? null, live.sequence).catch(() => null) : null
+  if (platform !== 'uxp') return { ...live, colorMode, logColourManagement }
   const saved = path ? await files.projectSequenceColour(path, live.guid ?? null, live.sequence).catch(() => null) : null
   if (!saved) return { ...live, stale: true }
-  return { ...saved, sequence: live.sequence, linearComposite: live.linearComposite, fromProject: true, colorMode }
+  return { ...saved, sequence: live.sequence, linearComposite: live.linearComposite, fromProject: true, colorMode, logColourManagement }
 }
 /** Premiere's Display Color Management preference as it is now; null when it can't be read. */
 export const displayColourManagement = () => call<boolean | null>('PM_displayColourManagement')

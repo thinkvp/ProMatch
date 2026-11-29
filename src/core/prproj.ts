@@ -58,6 +58,33 @@ export function sequenceColourFromProject(xml: string, guid: string | null, name
   }
 }
 
+/*
+ * "Color Manage Auto Detected Log and Raw Media" (Project Settings ▸ Color,
+ * and per sequence): on, Premiere converts log media into the working space
+ * itself; off, it takes log media as Rec. 709 and leaves converting to the
+ * editor. Kept as enableLogColorManagement in the ColorManagementSettings
+ * JSON of the sequence's video track group and of ProjectSettings: 2 seen
+ * for off (Premiere 26.3 and 27.0), 1 taken as on. The sequence's own value
+ * first, else the project's; null when neither says.
+ */
+export function logColourManagementFromProject(xml: string, guid: string | null, name: string | null = null): boolean | null {
+  const read = (body: string | null | undefined): boolean | null => {
+    const raw = body ? tagIn(body, 'ColorManagementSettings') : null
+    if (!raw) return null
+    try {
+      const v = (JSON.parse(decodeEntities(raw)) as { enableLogColorManagement?: unknown }).enableLogColorManagement
+      return v === 1 ? true : v === 2 ? false : null
+    } catch {
+      return null
+    }
+  }
+  const seq = findSequence(xml, guid, name)
+  const groupRef = seq ? /<TrackGroup[^>]*>\s*<First>[^<]*<\/First>\s*<Second ObjectRef="(\d+)"/.exec(seq)?.[1] : null
+  const group = groupRef ? new RegExp(`<VideoTrackGroup ObjectID="${groupRef}"[^>]*>([\\s\\S]*?)</VideoTrackGroup>`).exec(xml)?.[1] : null
+  const project = /<ProjectSettings ObjectID="[^"]*"[^>]*>([\s\S]*?)<\/ProjectSettings>/.exec(xml)?.[1]
+  return read(group) ?? read(project)
+}
+
 /** A media file's colour space as the project file keeps it. */
 export interface SavedMedia {
   /** The override when there is one, else what Premiere detected. */

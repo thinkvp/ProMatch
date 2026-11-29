@@ -20,7 +20,7 @@ import type { FaceMesh } from '../src/core/faces.ts'
 import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
 import { type ClipGeometry, PROBE_N, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
-import { type ColorModeOp, describeColourSpace, sequenceClipsFromProject, sequenceColorModeFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
+import { type ColorModeOp, describeColourSpace, logColourManagementFromProject, sequenceClipsFromProject, sequenceColorModeFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
 import { activeOps, checkLogConversion, colorModeAfter, colorModeKey, colorModePhrase } from '../src/core/colormode.ts'
 import { stripColourChunks } from '../src/core/png.ts'
 import { captureFitTests } from './capture-fit.ts'
@@ -704,6 +704,12 @@ ${inner}
   check('  ...found by name when the GUID is not (entities in names too)', sequenceColourFromProject(xml, null, 'Interview & B-roll')?.working.name === 'Rec. 709')
   check('  ...and null for a sequence the file does not have', sequenceColourFromProject(xml, 'nope', 'Nope') === null)
   check('  ...ACEScct needs calibrating, plain Rec. 709 does not', needsCalibration(a!) && !needsCalibration({ ...r!, linearComposite: false }))
+  const off = xml.replace('"autoToneMapEnabled":true,"enableLogColorManagement":1', '"autoToneMapEnabled":true,"enableLogColorManagement":2')
+  const project = (v: number) => `<ProjectSettings ObjectID="5" ClassID="ps" Version="21"><ColorManagementSettings>{"enableLogColorManagement":${v},"graphicsWhiteLuminance":203}</ColorManagementSettings></ProjectSettings>`
+  const bare = xml.replace('"autoToneMapEnabled":true,"enableLogColorManagement":1,', '"autoToneMapEnabled":true,')
+  check("log colour management: the sequence's own setting (1 on, 2 off), else the project's, else not known",
+    logColourManagementFromProject(xml, '42731dfd-bbbb') === true && logColourManagementFromProject(off, '42731dfd-bbbb') === false &&
+    logColourManagementFromProject(bare.replace('</PremiereData>', project(2) + '</PremiereData>'), '42731dfd-bbbb') === false && logColourManagementFromProject(bare, '42731dfd-bbbb') === null)
 }
 
 {
@@ -849,6 +855,10 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
   const twice = checkLogConversion(lumLut, bare, [lutOp('seq')])
   check('  ...the sequence converts: a clip LUT on one side only may be a second conversion', twice?.kind === 'twice' && (twice as { clip: string }).clip === 'source', JSON.stringify(twice))
   check('  ...the sequence converts, neither or both clips have a LUT: fine; a toggled-off sequence LUT converts nothing', checkLogConversion(bare, bare, [lutOp('seq')]) === null && checkLogConversion(lumLut, cmLut, [lutOp('seq')]) === null && checkLogConversion(lumLut, bare, [lutOp('seq', true)])?.kind === 'unconverted')
+  const auto = checkLogConversion(lumLut, bare, null, true)
+  check('  ...Premiere converts log itself (log setting on): a bare clip is converted, a LUT on the other may be a second conversion', auto?.kind === 'twice' && (auto as { by: string; clip: string }).by === 'premiere' && (auto as { clip: string }).clip === 'source' && checkLogConversion(bare, bare, null, true) === null, JSON.stringify(auto))
+  const setLog = { ...bare, name: 'S', media: { ...slog, overridden: true } }
+  check('  ...a colour space set by hand to log is converted by Premiere whatever the setting', checkLogConversion(setLog, bare, null, false)?.kind === 'unconverted' && (checkLogConversion(setLog, bare, null, false) as { bare: string }).bare === 'target')
   check('  ...display-referred media: no check', checkLogConversion({ ...lumLut, media: { name: 'Rec. 709', sceneReferred: false } }, { ...bare, media: { name: 'Rec. 709', sceneReferred: false } }, null) === null)
   check('Color Mode after ProMatch: the sequence\'s or the target\'s operations that render, or one ProMatch cannot see into', colorModeAfter([lutOp('seq')], bare) && colorModeAfter(null, cmLut) && colorModeAfter(null, cmUnknown) && colorModeAfter(null, { ...cmLut, colorModeOps: [grade] }))
   check('  ...nothing, or everything toggled off: no calibration for it, and no key', !colorModeAfter(null, bare) && !colorModeAfter([lutOp('seq', true)], cmLutOff) && colorModeKey(null, bare) === '')

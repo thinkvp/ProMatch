@@ -106,6 +106,13 @@ none. The "still log" check counts any effect as a conversion except a Lumetri k
 LUT, so log media with an empty Lumetri on one side and a LUT on the other is caught. The LUTs
 are used only while the clip has as many Lumetris as when last saved.
 
+Whether Premiere converts log media itself also comes from the file: Color Manage Auto Detected
+Log and Raw Media is `enableLogColorManagement` in the `ColorManagementSettings` JSON of the
+sequence's video track group and of `ProjectSettings` (2 seen for off, 26.3 and 27.0; 1 taken as
+on; `core/prproj.ts` `logColourManagementFromProject`). A clip whose colour space was set by hand
+(`IsColorSpacOverridden`) is converted whatever it says. With it off, Premiere takes log media as
+Rec. 709 and the editor converts it.
+
 Both builds use this reader for what scripting can't see: the CEP panel matches its captured clip
 to the saved one in the panel (`host.ts` `fromProject`, by track and start), since CEP gets the
 media colour space live but not Lumetri's LUTs or Color Mode.
