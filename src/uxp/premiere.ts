@@ -1176,6 +1176,84 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
         report.motion = `threw ${(e as Error).message}`
       }
     }
+    // Premiere 27 Color Mode: whether this API can see a Color Mode Effect's
+    // operations live (the saved project has them; ExtendScript can't). The
+    // top clip's and the camera clip's, and anything the sequence or its
+    // tracks offer as a component chain. Reads only.
+    const describe = async (comp: any, at: any, depth: number): Promise<Record<string, unknown>> => {
+      const out: Record<string, unknown> = { ...(await getters(comp, 0)) }
+      try {
+        const n = comp.getParamCount()
+        const params: Record<string, unknown> = {}
+        for (let p = 0; p < Math.min(n, 40); p++) {
+          const param = comp.getParam(p)
+          let value: unknown
+          try {
+            value = plainValue(plain(await param.getValueAtTime(at)))
+          } catch (e) {
+            try {
+              value = `start: ${JSON.stringify(plainValue(plain(await param.getStartValue())))}`
+            } catch (e2) {
+              value = `threw ${(e as Error).message}`
+            }
+          }
+          params[`${p} ${param.displayName}`] = { value, methods: p === 0 ? methods(param) : undefined }
+        }
+        out.paramCount = n
+        out.params = params
+      } catch (e) {
+        out.params = `threw ${(e as Error).message}`
+      }
+      // Anything that might lead to the operations inside.
+      for (const k of methods(comp)) {
+        if (!/component|chain|child|operation|sub|group|node/i.test(k) || typeof comp[k] !== 'function') continue
+        try {
+          const v = await Promise.race([comp[k](), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000))])
+          if (v && typeof v === 'object' && typeof (v as any).getComponentCount === 'function' && depth < 3) {
+            const kids: unknown[] = []
+            for (let i = 0; i < (v as any).getComponentCount(); i++) kids.push(await describe((v as any).getComponentAtIndex(i), at, depth + 1))
+            out[`${k}()`] = kids
+          } else out[`${k}()`] = plainValue(v)
+        } catch (e) {
+          out[`${k}()`] = `threw ${(e as Error).message}`
+        }
+      }
+      return out
+    }
+    const colorModeOf = async (c: Clip | null): Promise<unknown> => {
+      if (!c) return 'no clip'
+      try {
+        const chain = await c.item.getComponentChain()
+        const at = tickTime(await clipTime(c.item, pos))
+        const found: Record<string, unknown> = { clip: c.name, chainMethods: methods(chain) }
+        for (let i = 0; i < chain.getComponentCount(); i++) {
+          const comp = chain.getComponentAtIndex(i)
+          const mn = String(await comp.getMatchName())
+          found[`${i} ${mn}`] = mn === COLOR_MODE_MATCH ? await describe(comp, at, 0) : String(await comp.getDisplayName())
+        }
+        return found
+      } catch (e) {
+        return `threw ${(e as Error).message}`
+      }
+    }
+    report.colorModeTop = await colorModeOf(top)
+    report.colorModeCamera = await colorModeOf(await cameraClip(tracks, pos))
+    report.sequenceMethods = methods(seq)
+    for (const k of methods(seq)) {
+      if (!/component|chain|color|effect|operation/i.test(k) || typeof seq[k] !== 'function' || seq[k].length !== 0) continue
+      try {
+        const v = await Promise.race([seq[k](), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000))])
+        report[`sequence.${k}()`] = v && typeof v === 'object' && typeof (v as any).getComponentCount === 'function' ? { count: (v as any).getComponentCount() } : plainValue(v)
+      } catch (e) {
+        report[`sequence.${k}()`] = `threw ${(e as Error).message}`
+      }
+    }
+    try {
+      const track = await tracks.get(0)
+      report.videoTrackMethods = methods(track)
+    } catch (e) {
+      report.videoTrackMethods = `threw ${(e as Error).message}`
+    }
     return report
   },
 

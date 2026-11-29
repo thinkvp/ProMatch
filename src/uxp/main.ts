@@ -196,7 +196,17 @@ void (async () => {
     const dir = `${env.appData}${sep}ProMatch`
     if (!(await fileOps.stat(`${dir}${sep}uxp-probe-request`))) return
     await fileOps.remove(`${dir}${sep}uxp-probe-request`)
-    const report = await premiereOps.PM_probe()
+    // The plugin can load before a project is open: wait (10 min at most) for a sequence.
+    let report: unknown = null
+    for (let i = 0; i < 120 && report === null; i++) {
+      try {
+        report = await premiereOps.PM_probe()
+      } catch (e) {
+        dlog(`probe waiting: ${(e as Error)?.message ?? e}`)
+        await new Promise((r) => setTimeout(r, 5000))
+      }
+    }
+    if (report === null) return
     await fileOps.writeText(`${dir}${sep}uxp-probe.json`, JSON.stringify(report, null, 1))
     dlog('probe written')
   } catch (e) {
