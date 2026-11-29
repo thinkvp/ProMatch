@@ -113,7 +113,11 @@ media colour space live but not Lumetri's LUTs or Color Mode.
 ### Premiere 27 Color Mode
 
 A Color Mode Effect is a `CompoundComponent` (scripting: `AE.ADBE CompoundComponent`, no
-parameters). In the file its own chain holds operations (`VideoFilterComponent`s: `AE.ADBE LUT
+parameters). Neither API can see inside it live. Probed in Premiere 27.0.0 (`PM_probe`): the UXP
+component offers only `getMatchName`, `getDisplayName`, `getParamCount` (0) and `getParam` (throws),
+with no child chain. The sequence has no component chain at all, and nor do its video tracks, so
+the sequence's own Color Mode Effect isn't visible either. ExtendScript and QE show the same
+(`jsx/host.jsx`). So operations changed since the last save are read as they were then. In the file its own chain holds operations (`VideoFilterComponent`s: `AE.ADBE LUT
 Transform` named by its LUT in `InstanceName`, `AE.ADBE Color And Contrast`, …) and groups (more
 `CompoundComponent`s: "Adjust 1", "Sequence Style 1"). Toggle Operation is
 `<Color.ComponentMuteStateKey>` in the component's properties, on an operation or a group (seen
