@@ -832,6 +832,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
     }
     const raw = this.unconverted()
     if (!this.restoring && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
+    if (!this.restoring && clip?.notSaved)
+      log(
+        `${clip.name} isn't in the saved project as it is now, so ProMatch can't see its media colour space or Scale to Frame Size (Premiere's UXP API doesn't give them) and can't check that both sides have the same log conversion. Save the project and capture again.`,
+        'warn',
+      )
     if (!this.restoring && clip?.vignette) log(`The ${role} has a Lumetri vignette (amount ${clip.vignette.toFixed(2)}): see the hint.`, 'warn')
     if (!this.restoring && role === 'target' && clip?.colorMode) log(this.colourModeGraded([clip.name]).replace(/<[^>]+>/g, ''), 'warn')
     $('[data-empty]', el).hidden = true

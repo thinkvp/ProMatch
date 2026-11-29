@@ -729,7 +729,11 @@ ${override ? '		<IsColorSpacOverridden>true</IsColorSpacOverridden>\n' : ''}	</V
 			<ClipItems Version="3"><TrackItems Version="1">${items.map((r, i) => `<TrackItem Index="${i}" ObjectRef="${r}"/>`).join('')}</TrackItems></ClipItems>
 			<TransitionItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="999"/></TrackItems></TransitionItems>
 		</ClipTrack></VideoClipTrack>`
+  // A nested object can carry a top-level object's ID, and come first (Premiere 26.3: a bin StringColumn 120 ahead of VideoTrackGroup 120).
   const xml = `<PremiereData>
+	<Project ObjectID="1" ClassID="p" Version="1"><Node Version="1"><Properties Version="1">
+					<StringColumn ObjectID="50" ClassID="sc" Version="1"><Column.Name>Content Credentials</Column.Name></StringColumn>
+				</Properties></Node></Project>
 	<Sequence ObjectUID="seq-1" ClassID="y" Version="12"><Name>Edit</Name><TrackGroups Version="1"><TrackGroup Version="1" Index="0"><First>{a}</First><Second ObjectRef="50"/></TrackGroup></TrackGroups></Sequence>
 	<VideoTrackGroup ObjectID="50" ClassID="g" Version="13"><TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="t-1"/><Track Index="1" ObjectURef="t-2"/></Tracks></TrackGroup></VideoTrackGroup>
 ${track('t-1', [10])}
@@ -753,7 +757,7 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
 </PremiereData>`
   const clips = sequenceClipsFromProject(xml, 'seq-1')
   const [a, b, c] = clips ?? []
-  check('prproj clips: every video clip, by track, start (absent = 0) and end', clips?.length === 3 && a.track === 1 && a.start === 0 && a.end === 1000 && b.track === 2 && b.start === 100 && c.start === 600, JSON.stringify(clips))
+  check('prproj clips: every video clip, by track, start (absent = 0) and end, past a nested object with the same ID', clips?.length === 3 && a.track === 1 && a.start === 0 && a.end === 1000 && b.track === 2 && b.start === 100 && c.start === 600, JSON.stringify(clips))
   check('  ...Scale to Frame Size from ScaleToFramePolicy', !a.scaleToFrame && b.scaleToFrame && !c.scaleToFrame)
   check('  ...the detected colour space, scene-referred for log', a.media?.name === 'Sony S-Log3/S-Gamut3.Cine' && a.media.sceneReferred && !a.media.overridden, JSON.stringify(a.media))
   check('  ...an override wins over what was detected', b.media?.name === 'Rec. 709' && !b.media.sceneReferred && b.media.overridden, JSON.stringify(b.media))

@@ -46,6 +46,8 @@ export interface CaptureClip {
   colorMode?: boolean
   /** The media's colour space; scene-referred = log or raw. UXP build: as last saved (`fromProject`), else null. */
   media?: { name: string; sceneReferred: boolean; fromProject?: boolean } | null
+  /** UXP build: not in the saved project as it is now, so no media colour space or Scale to Frame Size. */
+  notSaved?: boolean
   /** Captured alone: its ProMatch effects at 0% and the tracks above it hidden for the capture. */
   raw?: boolean
   /** Tracks (V numbers) hidden for the capture. */

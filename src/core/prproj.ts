@@ -166,12 +166,22 @@ export function describeColourSpace(raw: string): { name: string; sceneReferred:
   return { name: raw, sceneReferred: /log|aces|linear|scene/i.test(raw) }
 }
 
-/** Where each top-level object (ObjectID / ObjectUID) starts; bodies are cut out when asked for. */
+/**
+ * Where each top-level object (ObjectID / ObjectUID) starts; bodies are cut
+ * out when asked for. IDs aren't unique: objects nested in a property block
+ * (the bin's StringColumns, say) have their own, and one can come before the
+ * top-level object with the same ID ("ProMatch Test.prproj", Premiere 26.3:
+ * a StringColumn 120 ahead of VideoTrackGroup 120). So the least indented
+ * wins, then the first.
+ */
 class ObjectIndex {
-  private readonly at = new Map<string, { tag: string; start: number }>()
+  private readonly at = new Map<string, { tag: string; start: number; depth: number }>()
   constructor(private readonly xml: string) {
     for (const m of xml.matchAll(/<(\w+) Object(?:ID|UID)="([^"]+)"[^>]*>/g)) {
-      if (!this.at.has(m[2])) this.at.set(m[2], { tag: m[1], start: m.index! + m[0].length })
+      const line = xml.slice(xml.lastIndexOf('\n', m.index!) + 1, m.index!)
+      const depth = /^\s*$/.test(line) ? line.length : Infinity
+      const had = this.at.get(m[2])
+      if (!had || depth < had.depth) this.at.set(m[2], { tag: m[1], start: m.index! + m[0].length, depth })
     }
   }
   body(id: string | null): string | null {

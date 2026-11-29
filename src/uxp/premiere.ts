@@ -361,7 +361,8 @@ async function vignette(item: any, comps: ComponentInfo[], at: number): Promise<
   return null
 }
 
-async function clipInfo(c: Clip, pos: number, saved: Saved | null = null): Promise<Record<string, unknown>> {
+/** `saved`: the clip as last saved; null when the panel sent clips but this one isn't among them (added or moved since the save). */
+async function clipInfo(c: Clip, pos: number, saved?: Saved | null): Promise<Record<string, unknown>> {
   let multicam = false
   try {
     const pi = await c.item.getProjectItem()
@@ -390,6 +391,7 @@ async function clipInfo(c: Clip, pos: number, saved: Saved | null = null): Promi
     // UXP has no media colour space getter (CEP: projectItem.getColorSpace()):
     // as last saved, when the panel found the clip in the project file.
     media: saved?.media ? { name: saved.media.name, sceneReferred: saved.media.sceneReferred, fromProject: true } : null,
+    notSaved: saved === null,
     vignette: vig,
     colorMode: comps.some((x) => x.matchName === COLOR_MODE_MATCH),
   }

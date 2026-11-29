@@ -96,7 +96,12 @@ group → `VideoClipTrack` → `VideoClipTrackItem` (Start, End) → `SubClip` �
 override). Some media are described by code points ("1012,1001,1,Full,YCC,10-bit,Scene-Referred"
 for an A7S III S-Log3 file): known ones are named as CEP names them, the rest by how they're
 referred. Both are only as last saved, like the sequence colour setup: a clip added, moved or
-changed since then isn't found or shows its old setting.
+changed since then isn't found or shows its old setting. A capture of a clip that isn't found says
+so in the Log (`notSaved`), since without its media colour space the "still log" check can't run.
+
+Object IDs aren't unique in the file: objects nested in a property block have their own, and one
+can come before the top-level object it shares an ID with (a bin `StringColumn` 120 ahead of
+`VideoTrackGroup` 120). The reader takes the least indented.
 
 ### Apply: the effect's Link
 
