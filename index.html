@@ -78,7 +78,7 @@
                             <span class="role">Source</span>
                             <span class="frame-meta" data-meta>match to this</span>
                             <div class="frame-actions">
-                                <button class="icon-btn" data-capture title="Capture the camera at the playhead: the selected clip there, else the top one, without the tracks above it or its ProMatch">
+                                <button class="icon-btn" data-capture title="Capture the camera at the playhead: the selected clip there, else the top one, without the tracks above it or its ProMatch. Save the project first: ProMatch reads each clip's colour space, LUTs and Color Mode from the saved file.">
                                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h2.6l1.2-1.8h4.4l1.2 1.8H14v7.3H2z"/><circle cx="8" cy="9.1" r="2.3"/></svg>
                                 </button>
                                 <button class="icon-btn" data-open title="Open a still image…">
@@ -91,6 +91,7 @@
                             <div class="empty" data-empty>
                                 <svg class="empty-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h2.6l1.2-1.8h4.4l1.2 1.8H14v7.3H2z"/><circle cx="8" cy="9.1" r="2.3"/></svg>
                                 <p>Park the playhead on the camera you want to <b>match to</b>. If another camera is above it, select its clip.</p>
+                                <p class="save-note"><b>Save the project first</b> (<span data-save-key>Ctrl+S</span>): ProMatch reads each clip's colour space, LUTs and Color Mode from the saved file, so changes since the last save aren't seen.</p>
                                 <div class="empty-actions">
                                     <button class="primary" data-capture>Capture frame</button>
                                     <button class="quiet" data-open>Open still…</button>
@@ -104,7 +105,7 @@
                             <span class="role">Target</span>
                             <span class="frame-meta" data-meta>fix this</span>
                             <div class="frame-actions">
-                                <button class="icon-btn" data-capture title="Capture the camera at the playhead: the selected clip there, else the top one, without the tracks above it or its ProMatch">
+                                <button class="icon-btn" data-capture title="Capture the camera at the playhead: the selected clip there, else the top one, without the tracks above it or its ProMatch. Save the project first: ProMatch reads each clip's colour space, LUTs and Color Mode from the saved file.">
                                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h2.6l1.2-1.8h4.4l1.2 1.8H14v7.3H2z"/><circle cx="8" cy="9.1" r="2.3"/></svg>
                                 </button>
                                 <button class="icon-btn" data-open title="Open a still image…">

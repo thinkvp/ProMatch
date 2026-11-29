@@ -670,6 +670,7 @@ export class App {
       for (const el of document.querySelectorAll<HTMLElement>('#undo, #redo, #clear-points')) {
         el.title = el.title.replace(/Ctrl\+/g, '⌘')
       }
+      for (const el of document.querySelectorAll<HTMLElement>('[data-save-key]')) el.textContent = 'Cmd+S'
     }
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
@@ -1827,9 +1828,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
     const pending = this.pairs.find((p) => p.id === this.pendingId)
     const n = pending ? this.pairs.indexOf(pending) + 1 : 0
     let html: string
-    if (!this.frames.source) html = '<span><b>Step 1.</b> Capture the <b>source</b>: the camera angle you want to match to.</span>'
+    // ProMatch reads clip settings from the saved project: saving before capturing is part of the steps.
+    const save = `${files.isMac ? 'Cmd' : 'Ctrl'}+S`
+    if (!this.frames.source) html = `<span><b>Step 1.</b> Save the project (${save}), then capture the <b>source</b>: the camera angle you want to match to.</span>`
     else if (this.notSaved()) html = `<span>${this.notSaved()}</span>`
-    else if (!this.frames.target) html = '<span><b>Step 2.</b> Capture the <b>target</b>: the angle you want to fix.</span>'
+    else if (!this.frames.target) html = `<span><b>Step 2.</b> Capture the <b>target</b>: the angle you want to fix. Changed anything since saving? Save again (${save}) first.</span>`
     else if (this.unconverted()) html = `<span>${this.unconverted()}</span>`
     else if (this.vignetted()) html = `<span>${this.vignetted()}</span>`
     else if (pending && !pending.target) html = `<span>Now click the same spot on the <b>target</b> for point ${n}. <kbd>Esc</kbd> cancels.</span>`
