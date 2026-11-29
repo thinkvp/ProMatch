@@ -23,6 +23,7 @@
 import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { reflowLicence } from './licence.mjs'
 
 const ROOT = resolve('.')
 const RELEASE = join(ROOT, 'release')
@@ -170,15 +171,20 @@ run('/usr/bin/pkgbuild', [
   component,
 ])
 
-cpSync('LICENSE', join(RESOURCES, 'LICENSE.txt'))
+// The licence with each paragraph on one line: the Installer wraps it to its
+// own width, so LICENSE's 80-column breaks made every other line short.
+writeFileSync(join(RESOURCES, 'LICENSE.txt'), reflowLicence(readFileSync('LICENSE', 'utf8')))
+// Declared UTF-8, and the arrows as entities: without a charset the Installer
+// read the page as Mac Roman and showed "▸" as "â–¸".
+const arrow = '&#x25B8;'
 writeFileSync(
   join(RESOURCES, 'welcome.html'),
-  `<!doctype html><html><body style="font-family:-apple-system,sans-serif;font-size:13px">
+  `<!doctype html><html><head><meta charset="utf-8"></head><body style="font-family:-apple-system,sans-serif;font-size:13px">
 <p><b>ProMatch ${xml(version)}</b>: matches one camera angle's colour to another in Premiere Pro.</p>
 <p>Close Premiere Pro and Media Encoder before installing. This installs:</p>
-<ul><li>the ProMatch panel (Window ▸ UXP Plugins ▸ ${xml(PLUGIN_NAME)}), through the Creative Cloud app's plugin installer</li>
-<li>the ProMatch effect (Effects ▸ Video Effects ▸ ProMatch)</li>
-<li>its uninstaller (Applications ▸ ProMatch ▸ Uninstall ProMatch)</li></ul>
+<ul><li>the ProMatch panel (Window ${arrow} UXP Plugins ${arrow} ${xml(PLUGIN_NAME)}), through the Creative Cloud app's plugin installer</li>
+<li>the ProMatch effect (Effects ${arrow} Video Effects ${arrow} ProMatch)</li>
+<li>its uninstaller (Applications ${arrow} ProMatch ${arrow} Uninstall ProMatch)</li></ul>
 <p>Needs Premiere Pro 25.6 or later and macOS 11 or later. If the panel doesn't appear, double-click ProMatch.ccx in /Library/Application Support/ProMatch (the Finder opens it there for you).</p>
 </body></html>
 `,

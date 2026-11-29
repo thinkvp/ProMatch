@@ -15,6 +15,7 @@
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { reflowLicence } from './licence.mjs'
 
 const ROOT = resolve('.')
 const STAGE = join(ROOT, 'release', 'stage')
@@ -65,7 +66,8 @@ mkdirSync(PANEL, { recursive: true })
 mkdirSync(EFFECT, { recursive: true })
 cpSync(ccx, join(PANEL, 'ProMatch.ccx'))
 cpSync(AEX, join(EFFECT, 'ProMatch.aex'))
-cpSync('LICENSE', join(STAGE, 'LICENSE.txt'))
+// Paragraphs on one line: Inno Setup's licence page wraps to its own width.
+writeFileSync(join(STAGE, 'LICENSE.txt'), reflowLicence(readFileSync('LICENSE', 'utf8')))
 cpSync('THIRD-PARTY-NOTICES.md', join(STAGE, 'THIRD-PARTY-NOTICES.md'))
 
 const iscc = findTool('ISCC', 'ISCC', [

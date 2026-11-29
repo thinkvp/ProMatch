@@ -47,7 +47,7 @@ on run
 	end try
 
 	set message to "ProMatch has been removed."
-	if panelStillThere() then set message to message & return & return & "The panel is still listed for Premiere: remove it in the Creative Cloud app (Stock & Marketplace ▸ Plugins ▸ Manage plugins)."
+	if panelStillThere() then set message to message & return & return & "The panel is still listed for Premiere: remove it in the Creative Cloud app (Stock & Marketplace > Plugins > Manage plugins)."
 	display dialog message buttons {"OK"} default button "OK" with title appTitle
 end run
 
