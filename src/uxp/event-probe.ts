@@ -23,13 +23,15 @@ let projectPath: () => Promise<string | null> = async () => null
 export let currentOp: string | null = null
 let active = false
 
+/** Operations that change the project (the rest only read, and would flood the log). */
+const CHANGES = /^PM_(captureFrame|applyMatch|addLumetri|clipGeometry)$/
 export function opStarted(op: string): void {
   currentOp = op
-  if (active) write(`op start ${op}`)
+  if (active && CHANGES.test(op)) write(`op start ${op}`)
 }
 export function opEnded(op: string): void {
   if (currentOp === op) currentOp = null
-  if (active) write(`op end   ${op}`)
+  if (active && CHANGES.test(op)) write(`op end   ${op}`)
 }
 
 function write(msg: string): void {
@@ -97,7 +99,7 @@ export async function startEventProbe(dir: string, sep: string, project: () => P
   write(`EventManager: ${ppro.EventManager ? shallow(ppro.EventManager) : '(none)'}`)
 
   // Project events only (saving, dirtying, opening, closing).
-  const wanted = constants.filter((c) => /project/i.test(c.group) || /dirty|save|close|open|activat|project/i.test(String(c.value)))
+  const wanted = constants.filter((c) => (/project/i.test(c.group) || /dirty|save|close|open|activat|project/i.test(String(c.value))) && !/Selection/i.test(String(c.value)))
   const seen = new Set<string>()
   const handler = (via: string, label: string) => async (e: any) => {
     let mtime = 'unknown'
@@ -131,21 +133,37 @@ export async function startEventProbe(dir: string, sep: string, project: () => P
       }
     }
   }
-  // Per project too, once one is open (EventManager.addEventListener(target, event, fn)).
-  try {
-    const proj = await ppro.Project.getActiveProject()
-    write(`active project at start: ${proj ? String(proj.name) : '(none)'}${proj ? ` ${shallow(proj).slice(0, 600)}` : ''}`)
-    if (proj && ppro.EventManager?.addEventListener) {
+  // Per project too (EventManager.addEventListener(target, event, fn)): Dirty
+  // may go to the project, not the application. The plugin can load before a
+  // project is open, so attach whenever one opens or becomes active.
+  const attached = new Set<string>()
+  const attach = async (why: string) => {
+    try {
+      const proj = await ppro.Project.getActiveProject()
+      if (!proj) return write(`attach (${why}): no active project`)
+      const id = String(proj.guid ?? proj.id ?? proj.name)
+      if (attached.has(id)) return
+      attached.add(id)
       for (const c of wanted) {
         try {
-          ppro.EventManager.addEventListener(proj, c.value, handler('EventManager project', `${c.group}.${c.name}`))
+          ppro.EventManager.addEventListener(proj, c.value, handler('project', `${c.group}.${c.name}`))
         } catch (e) {
           write(`EventManager.addEventListener(project) ${c.group}.${c.name} threw ${(e as Error).message}`)
         }
       }
-      write('listening (EventManager project) on the active project')
+      write(`listening on project ${String(proj.name)} (${why})`)
+    } catch (e) {
+      write(`attach (${why}) threw ${(e as Error).message}`)
     }
-  } catch (e) {
-    write(`getActiveProject threw ${(e as Error).message}`)
   }
+  if (ppro.EventManager?.addGlobalEventListener) {
+    for (const ev of [ppro.Constants?.ProjectEvent?.OPENED, ppro.Constants?.ProjectEvent?.ACTIVATED].filter(Boolean)) {
+      try {
+        ppro.EventManager.addGlobalEventListener(ev, () => void attach(String(ev)))
+      } catch {
+        // Logged above for the same event.
+      }
+    }
+  }
+  await attach('at start')
 }
