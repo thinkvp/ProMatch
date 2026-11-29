@@ -1,6 +1,6 @@
 {
   "id": "com.promatch.uxp",
-  "name": "ProMatch (UXP)",
+  "name": "ProMatch",
   "version": "0.0.0",
   "main": "index.html",
   "host": {
@@ -35,7 +35,7 @@
       "id": "promatch",
       "type": "panel",
       "label": {
-        "default": "ProMatch (UXP)"
+        "default": "ProMatch"
       },
       "minimumSize": {
         "width": 360,

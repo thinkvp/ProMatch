@@ -30,10 +30,11 @@ Premiere ── premierepro API ── src/uxp/ (host.js) ══ message bridge 
 - `src/uxp/main.ts`: answers requests, sends Premiere's panel colour, and writes a trace of the
   bridge to `uxp-host.log` in the data folder while a `uxp-trace` file exists there.
 
-Both builds use the same data folder (`%APPDATA%\ProMatch`), so they share the calibrations and
-the saved matches. While the UXP build is a preview it's called **ProMatch (UXP)** and keeps its
-own session (`session-uxp.json`), so both panels can be open at once. It leaves Edit LUT requests
-to the CEP panel while the CEP helper is running. Undo all three once UXP replaces CEP.
+Both builds use the same data folder (`%APPDATA%\ProMatch`): the calibrations, the saved matches
+and the session (`session.json`). Before 0.4, while it was a preview beside the CEP panel, the UXP
+build was called **ProMatch (UXP)**, kept its own `session-uxp.json` and left Edit LUT to the CEP
+panel's helper. Now it's **ProMatch**, restores from the newer of the two session files, and
+handles Edit LUT itself; uninstalling removes the plugin under either name.
 
 ## Running it
 
@@ -43,7 +44,7 @@ npm run build:uxp
 
 This builds the panel and the plugin into `dist-uxp/`. In UXP Developer Tools: **Add Plugin** →
 `dist-uxp/manifest.json` → **Load**. The panel opens floating; it's also under
-**Window ▸ UXP Plugins ▸ ProMatch (UXP)**. After a rebuild, press **Reload** on its row. The plugin's
+**Window ▸ UXP Plugins ▸ ProMatch**. After a rebuild, press **Reload** on its row. The plugin's
 console is under **Debug** there. To see the bridge traffic without the UI, create an empty
 `uxp-trace` file in the data folder and reload: `uxp-host.log` then records every request.
 
@@ -56,7 +57,7 @@ npm run package:uxp
 This writes `release/ProMatch-<version>-uxp.ccx`. Creative Cloud installs it on a double-click, or
 from the command line `UnifiedPluginInstallerAgent /install <file>.ccx` (in
 `C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent`).
-`/remove "ProMatch (UXP)"` takes it out. Unsigned, it installed for Premiere 26.3.2 and 27.0, and
+`/remove "ProMatch"` takes it out (`"ProMatch (UXP)"` for a test build before 0.4). Unsigned, it installed for Premiere 26.3.2 and 27.0, and
 Premiere loads it at its next start. Unload the development copy in UXP Developer Tools first:
 both use the plugin ID `com.promatch.uxp`. Installing removes the development entry from UXP
 Developer Tools' list (add `dist-uxp/manifest.json` again afterwards). Reinstalling the same

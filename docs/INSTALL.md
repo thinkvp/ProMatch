@@ -22,7 +22,7 @@ otherwise.
    [latest release](https://github.com/thinkvp/ProMatch/releases/latest).
 3. Run it and accept the Windows administrator prompt. The installer needs it because Premiere
    only loads effects from `Program Files`.
-4. Start Premiere Pro and open **Window ▸ UXP Plugins ▸ ProMatch (UXP)**.
+4. Start Premiere Pro and open **Window ▸ UXP Plugins ▸ ProMatch**.
 
 | What | Where |
 | --- | --- |
@@ -62,7 +62,7 @@ effect renders on Metal when Premiere's renderer is GPU-accelerated, and on the 
 4. Follow the installer and enter your Mac's password when it asks: the effect goes in a folder
    shared by all users. If the Finder then opens a folder showing `ProMatch.ccx`, the panel
    couldn't be added automatically: double-click it.
-5. Start Premiere Pro and open **Window ▸ UXP Plugins ▸ ProMatch (UXP)**.
+5. Start Premiere Pro and open **Window ▸ UXP Plugins ▸ ProMatch**.
 
 | What | Where |
 | --- | --- |

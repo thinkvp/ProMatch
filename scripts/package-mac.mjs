@@ -37,7 +37,7 @@ const MEDIACORE_DIR = 'Library/Application Support/Adobe/Common/Plug-ins/7.0/Med
 const CCX_DIR = 'Library/Application Support/ProMatch'
 const UPIA = '/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent'
 const PLUGIN_ID = 'com.promatch.uxp'
-const PLUGIN_NAME = 'ProMatch (UXP)'
+const PLUGIN_NAME = 'ProMatch'
 // The uninstaller: Applications ▸ ProMatch ▸ Uninstall ProMatch.
 const APPS_DIR = 'Applications/ProMatch'
 const UNINSTALLER = 'Uninstall ProMatch.app'

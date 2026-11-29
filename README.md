@@ -34,7 +34,7 @@ and run the installer:
   allow it the first time ([how](docs/INSTALL.md#macos)).
 
 It installs the panel (a UXP plugin) and the ProMatch effect. Then open **Window ▸ UXP Plugins ▸
-ProMatch (UXP)**. Details: [docs/INSTALL.md](docs/INSTALL.md).
+ProMatch**. Details: [docs/INSTALL.md](docs/INSTALL.md).
 
 Needs Premiere Pro 25.6 or later, on Windows 10 or 11, or macOS 11 or later (Apple
 Silicon or Intel). The panel checks for new versions once a day and shows a banner when one is

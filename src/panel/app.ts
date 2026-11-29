@@ -2410,12 +2410,22 @@ Captured in ${setupName(colour)} colour management` : ''}`
 
   // -------------------------------------------------------------- session
 
-  /**
-   * The UXP preview build keeps its own session, so it and the CEP panel can
-   * be open side by side without overwriting each other's frames and points.
-   */
+  /** The last session: frames, points and settings, restored when the panel opens. */
   private sessionPath(): string {
-    return files.join(files.dataDir(), host.platform === 'uxp' ? 'session-uxp.json' : 'session.json')
+    return files.join(files.dataDir(), 'session.json')
+  }
+
+  /**
+   * Where to restore from. The UXP build kept its own session-uxp.json while
+   * it was a preview beside the CEP panel (before 0.4): the newer of the two
+   * wins, so the frames and points carry over.
+   */
+  private async restorePath(): Promise<string | null> {
+    const main = this.sessionPath()
+    const preview = files.join(files.dataDir(), 'session-uxp.json')
+    const [m, p] = await Promise.all([files.mtime(main), files.mtime(preview)])
+    if (!m && !p) return null
+    return p > m ? preview : main
   }
 
   private scheduleSave(): void {
@@ -2573,9 +2583,6 @@ Captured in ${setupName(colour)} colour management` : ''}`
         return
       }
       if (r.handled || !(r.id > 0)) return
-      // While the CEP panel is installed (its helper is alive), Edit LUT is
-      // its job: only it can apply. The UXP build leaves the request alone.
-      if (host.platform === 'uxp' && (await this.helperAlive())) return
       // Premiere won't bring an open panel forward from behind another tab
       // (Effect Controls, in the same group), but it does show a panel it
       // opens. So close, and let the helper reopen this panel; the new one
@@ -2641,9 +2648,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
   }
 
   private async restore(): Promise<void> {
-    if (!files.available || !(await files.exists(this.sessionPath()))) return
+    if (!files.available) return
+    const from = await this.restorePath()
+    if (!from) return
     try {
-      const s = JSON.parse(await files.readText(this.sessionPath())) as Session
+      const s = JSON.parse(await files.readText(from)) as Session
       if (s.version !== 1) return
       await this.loadSession(s, null)
       if (this.pairs.length) log(`Restored ${this.pairs.length} point pair(s) from the last session.`)

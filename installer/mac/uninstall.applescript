@@ -18,7 +18,9 @@ property cepFolder : "/Library/Application Support/Adobe/CEP/extensions/ProMatch
 property appsFolder : "/Applications/ProMatch"
 property receipt : "com.promatch.pkg"
 property agentPath : "/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent"
-property pluginName : "ProMatch (UXP)"
+property pluginName : "ProMatch"
+-- What test builds before 0.4 called it: removed too.
+property previewName : "ProMatch (UXP)"
 property pluginId : "com.promatch.uxp"
 
 on run
@@ -31,7 +33,7 @@ on run
 
 	-- The panel, as you: Adobe's plugin installer keeps track of it.
 	try
-		do shell script "[ -x " & quoted form of agentPath & " ] && " & quoted form of agentPath & " --remove " & quoted form of pluginName & " >/dev/null 2>&1; exit 0"
+		do shell script "[ -x " & quoted form of agentPath & " ] && { " & quoted form of agentPath & " --remove " & quoted form of pluginName & "; " & quoted form of agentPath & " --remove " & quoted form of previewName & "; } >/dev/null 2>&1; exit 0"
 	end try
 
 	-- Everything else is in folders shared by all users: one password prompt.

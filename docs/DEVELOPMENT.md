@@ -13,7 +13,7 @@ npm run build:uxp
 This builds the panel and the UXP plugin into `dist-uxp/`. In **UXP Developer Tools** (Creative
 Cloud ▸ Apps): **Add Plugin** → `dist-uxp/manifest.json` → **Load**; after a rebuild, **Reload**
 on its row. The plugin's console is under **Debug** there. The panel is under **Window ▸ UXP
-Plugins ▸ ProMatch (UXP)**. **Ctrl+Shift+D** (**⌘⇧D** on a Mac) shows the Developer section (API
+Plugins ▸ ProMatch**. **Ctrl+Shift+D** (**⌘⇧D** on a Mac) shows the Developer section (API
 spikes); the setting is remembered. [UXP.md](UXP.md) has how it works, what Premiere's UXP API
 can't do, and what's read from the saved project instead.
 

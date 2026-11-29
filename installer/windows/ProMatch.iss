@@ -23,7 +23,9 @@
 
 #define Upia "{commoncf64}\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
 ; The UXP plugin's name in its manifest (what the agent's /remove takes) and its id.
-#define PluginName "ProMatch (UXP)"
+; Test builds before 0.4 called it "ProMatch (UXP)": uninstalling removes that too.
+#define PluginName "ProMatch"
+#define PreviewName "ProMatch (UXP)"
 #define PluginId "com.promatch.uxp"
 
 [Setup]
@@ -66,6 +68,7 @@ Type: filesandordirs; Name: "{commoncf32}\Adobe\CEP\extensions\ProMatch"
 
 [UninstallRun]
 Filename: "{#Upia}"; Parameters: "/remove ""{#PluginName}"""; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveUxpPlugin"
+Filename: "{#Upia}"; Parameters: "/remove ""{#PreviewName}"""; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveUxpPreview"
 
 [UninstallDelete]
 Type: dirifempty; Name: "{commonpf64}\Adobe\Common\Plug-ins\7.0\MediaCore\ProMatch"
