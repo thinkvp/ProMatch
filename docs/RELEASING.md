@@ -82,8 +82,9 @@ Set it up once, all from the Windows PC:
 
    This writes `release/ProMatch-0.2.0-win-setup.exe`, and `release/release-notes.md` from the
    version's changelog section. It stops if `native/out/ProMatch.aex` is older than anything in
-   `native/src` (rebuild it, or set `PROMATCH_ALLOW_STALE_AEX=1` if that's intended). It also
-   makes `release/ProMatch-0.2.0-uxp.ccx`, the panel on its own, for panel-only updates.
+   `native/src` (rebuild it, or set `PROMATCH_ALLOW_STALE_AEX=1` if that's intended). The
+   `release/ProMatch-0.2.0-uxp.ccx` it also makes goes inside the installers: don't attach it
+   to the release, since the panel alone (without the effect) only confuses.
 
    The Mac `.pkg` is built by GitHub Actions when the release is published (step 7). To build
    it on a Mac instead, from the same commit: build the effect (`cmake --build native/build`),
