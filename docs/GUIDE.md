@@ -165,7 +165,17 @@ panel calibrates first: the effect on the target clip briefly shows a test patte
 captures the Program Monitor and measures what Premiere does to each colour after the effect,
 then applies a LUT built for what the effect sees. If that turns out to be the picture as
 displayed, the plain LUT is applied. The measurement is kept for that colour setup and taken
-again after each new target capture.
+again after each new target capture. In Premiere 27, Color Mode operations on the target clip or
+on the sequence (a Sequence Style with a LUT, say) render after ProMatch too, so they're measured
+the same way.
+
+Some setups squeeze the whole picture into a narrow band of what the effect sees: for example a
+log-to-Rec. 709 LUT in a Sequence Style over an ACEScct sequence, where everything visible fits in
+about a fifth of the effect's range. An even test pattern then has only a few steps across it and
+the match comes out coarse (harsh, oddly coloured skin). With effect build 21 or later the panel
+notices, shows a second pattern packed into that band, and builds the effect's LUT on the same
+uneven grid (in a model of that setup, the error went from about 6/255 to about 2/255 on
+average). The Log says when it does.
 
 The pattern is drawn in the part of the clip that shows on screen, worked out from the clip's
 size and its Motion settings, so clips that don't match the sequence's size or are reframed

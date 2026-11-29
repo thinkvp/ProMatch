@@ -69,14 +69,16 @@ static std::vector<float> cpuRef(const pm::Lut3D& lut, std::vector<float> px, in
 static const int kProbe = 17;
 // Over part of the frame, as for a clip reframed in a vertical sequence: the
 // kernels must put each cell where the CPU does, and leave black around it.
+// Its levels are shaped (build 21: each channel its own domain and shaper).
 static pm::Lut3D probeLut() {
     pm::Lut3D p;
-    pm::parseEmbeddedText("PMLUTP 17 53 93 300000 20000 650000 990000", p);
+    pm::parseEmbeddedText("PMLUTP 17 53 93 300000 20000 650000 990000 S 0 50000 100000 562500 700000 1000000 2000000 1000000 1500000", p);
     return p;
 }
 static std::vector<float> probeRef(int w, int h, bool half) {
     std::vector<float> px(size_t(w) * h * 4);
-    pm::fillProbeF(kProbe, pm::probeArea(probeLut(), w, h), pm::ImageF{px.data(), w, h, long(w) * 16, pm::Layout::BGRA});
+    const pm::Lut3D levels = probeLut();
+    pm::fillProbeF(kProbe, pm::probeArea(levels, w, h), pm::ImageF{px.data(), w, h, long(w) * 16, pm::Layout::BGRA}, &levels);
     if (half)
         for (auto& v : px) v = fromHalf(toHalf(v));
     return px;
@@ -119,6 +121,7 @@ static LutKernelArgs argsFor(const pm::Lut3D& lut, int w, int h, bool half, floa
     for (int c = 0; c < 3; c++) {
         a.dmin[c] = lut.domainMin[c];
         a.dmax[c] = lut.domainMax[c];
+        a.shaper[c] = lut.shaper[c];
     }
     a.amount = amount;
     return a;
@@ -189,6 +192,12 @@ int main(int argc, char** argv) {
         pa.probeY0 = area.y0;
         pa.probeX1 = area.x1;
         pa.probeY1 = area.y1;
+        const pm::Lut3D levels = probeLut();
+        for (int c = 0; c < 3; c++) {
+            pa.dmin[c] = levels.domainMin[c];
+            pa.dmax[c] = levels.domainMax[c];
+            pa.shaper[c] = levels.shaper[c];
+        }
         pmmetal::Launch(queue, pipeline, a, b, lutBuf, pa, true, &err);
         report(half ? "metal 16f pattern" : "metal 32f pattern", unpack(pmmetal::Contents(b), bgra.size(), half),
                probeRef(w, h, half), 0);

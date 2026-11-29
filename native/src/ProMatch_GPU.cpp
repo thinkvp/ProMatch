@@ -288,9 +288,12 @@ public:
         args.width = width;
         args.height = height;
         args.size = lut.size;
+        // The pattern's levels come from its own text (domain and shaper), not the identity LUT.
+        const pm::Lut3D& shape = probe ? *mLut : lut;
         for (int c = 0; c < 3; c++) {
-            args.dmin[c] = lut.domainMin[c];
-            args.dmax[c] = lut.domainMax[c];
+            args.dmin[c] = shape.domainMin[c];
+            args.dmax[c] = shape.domainMax[c];
+            args.shaper[c] = shape.shaper[c];
         }
         args.amount = active ? amount : 0.f;
         args.probe = probe;

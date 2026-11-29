@@ -88,7 +88,7 @@ void sampleTetra(const Lut3D& lut, const float in[3], float out[3]) {
         float v = (in[c] - lut.domainMin[c]) / (lut.domainMax[c] - lut.domainMin[c]);
         v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
         if (!(v == v)) v = 0.f;  // NaN
-        float x = v * n;
+        float x = shapeUnit(v, lut.shaper[c]) * n;
         int k = int(x);
         if (k > n - 1) k = n - 1;
         i0[c] = k;
@@ -269,7 +269,7 @@ ProbeArea probeArea(const Lut3D& lut, int width, int height) {
     return a;
 }
 
-void probeColour(int n, const ProbeArea& a, int x, int y, float out[3]) {
+void probeColour(int n, const ProbeArea& a, int x, int y, float out[3], const Lut3D* levels) {
     out[0] = out[1] = out[2] = 0.f;
     if (x < a.x0 || x >= a.x1 || y < a.y0 || y >= a.y1) return;
     const int col = int((long long)(x - a.x0) * a.cols / (a.x1 - a.x0));
@@ -280,16 +280,19 @@ void probeColour(int n, const ProbeArea& a, int x, int y, float out[3]) {
     out[0] = float(idx % n) * k;
     out[1] = float(idx / n % n) * k;
     out[2] = float(idx / (n * n)) * k;
+    if (levels)
+        for (int c = 0; c < 3; c++)
+            out[c] = levels->domainMin[c] + (levels->domainMax[c] - levels->domainMin[c]) * shapeLevel(out[c], levels->shaper[c]);
 }
 
-void fillProbe8(int n, const ProbeArea& a, const Image8& dst) {
+void fillProbe8(int n, const ProbeArea& a, const Image8& dst, const Lut3D* levels) {
     const Offsets d_o = offsetsOf(dst.layout);
     parallelRows(dst.height, [&](int y0, int y1) {
         for (int y = y0; y < y1; y++) {
             uint8_t* dp = dst.data + y * dst.rowBytes;
             for (int x = 0; x < dst.width; x++, dp += 4) {
                 float c[3];
-                probeColour(n, a, x, y, c);
+                probeColour(n, a, x, y, c, levels);
                 dp[d_o.r] = to8(c[0]);
                 dp[d_o.g] = to8(c[1]);
                 dp[d_o.b] = to8(c[2]);
@@ -299,14 +302,14 @@ void fillProbe8(int n, const ProbeArea& a, const Image8& dst) {
     });
 }
 
-void fillProbeF(int n, const ProbeArea& a, const ImageF& dst) {
+void fillProbeF(int n, const ProbeArea& a, const ImageF& dst, const Lut3D* levels) {
     const Offsets d_o = offsetsOf(dst.layout);
     parallelRows(dst.height, [&](int y0, int y1) {
         for (int y = y0; y < y1; y++) {
             float* dp = reinterpret_cast<float*>(reinterpret_cast<char*>(dst.data) + y * dst.rowBytes);
             for (int x = 0; x < dst.width; x++, dp += 4) {
                 float c[3];
-                probeColour(n, a, x, y, c);
+                probeColour(n, a, x, y, c, levels);
                 dp[d_o.r] = c[0];
                 dp[d_o.g] = c[1];
                 dp[d_o.b] = c[2];
@@ -338,6 +341,45 @@ std::vector<uint8_t> toUtf16(const std::string& ascii) {
     return out;
 }
 
+// " S <lo r g b> <hi r g b> <shaper r g b>" in millionths at `p` (build 21+):
+// sets the domain and shaper. Returns the characters read (0 if there is no
+// S block), or -1 if it's malformed.
+static int readShaped(const char* p, Lut3D& out) {
+    // "S" then a space: base64 has no spaces, so LUT data starting with S isn't one.
+    int lead = 0;
+    while (p[lead] == ' ') lead++;
+    if (p[lead] != 'S' || p[lead + 1] != ' ') return 0;
+    long v[9] = {};
+    int used = 0;
+    if (std::sscanf(p + lead, "S %ld %ld %ld %ld %ld %ld %ld %ld %ld%n", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &used) != 9)
+        return -1;
+    used += lead;
+    for (int c = 0; c < 3; c++) {
+        const float lo = v[c] / 1e6f, hi = v[3 + c] / 1e6f, sh = v[6 + c] / 1e6f;
+        if (!(hi > lo) || lo < -1.f || hi > 4.f || !(sh >= 0.1f && sh <= 10.f)) return -1;
+        out.domainMin[c] = lo;
+        out.domainMax[c] = hi;
+        out.shaper[c] = sh;
+    }
+    return used;
+}
+
+static bool hasShape(const Lut3D& lut) {
+    for (int c = 0; c < 3; c++)
+        if (lut.domainMin[c] != 0.f || lut.domainMax[c] != 1.f || lut.shaper[c] != 1.f) return true;
+    return false;
+}
+
+static std::string shapedText(const Lut3D& lut) {
+    if (!hasShape(lut)) return std::string();
+    auto m = [](float f) { return std::to_string(std::lround(double(f) * 1e6)); };
+    std::string s = " S";
+    for (int c = 0; c < 3; c++) s += " " + m(lut.domainMin[c]);
+    for (int c = 0; c < 3; c++) s += " " + m(lut.domainMax[c]);
+    for (int c = 0; c < 3; c++) s += " " + m(lut.shaper[c]);
+    return s;
+}
+
 bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) {
     auto fail = [&](const char* msg) {
         if (error) *error = msg;
@@ -347,12 +389,20 @@ bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) 
     if (text.compare(0, 6, "PMLUT0") == 0) return true;
     const std::string head = text.substr(0, 96);
     if (text.compare(0, 6, "PMLUTP") == 0) {
-        int n = 0, cols = 0, rows = 0;
+        int n = 0, cols = 0, rows = 0, end = 0;
         long r[4] = {};
-        const int got = std::sscanf(head.c_str(), "PMLUTP %d %d %d %ld %ld %ld %ld", &n, &cols, &rows, &r[0], &r[1], &r[2], &r[3]);
+        const std::string line = text.substr(0, 400);
+        const int got = std::sscanf(line.c_str(), "PMLUTP %d %d %d %ld %ld %ld %ld%n", &n, &cols, &rows, &r[0], &r[1], &r[2], &r[3], &end);
         if (got < 1 || n < 2 || n > 64) return fail("bad calibration pattern size");
         out.probe = n;
-        if (got == 1) return true;
+        if (got == 1 || got == 2) {
+            // Over the whole frame, maybe with levels: "PMLUTP <n> S ...".
+            int endN = 0;
+            std::sscanf(line.c_str(), "PMLUTP %d%n", &n, &endN);
+            const int shaped = endN > 0 ? readShaped(line.c_str() + endN, out) : 0;
+            if (shaped < 0) return fail("bad calibration pattern levels");
+            return true;
+        }
         // Integers, so no locale can misread a decimal point.
         const bool rectOk = got == 7 && r[0] >= 0 && r[1] >= 0 && r[0] < r[2] && r[1] < r[3] && r[2] <= 1000000 && r[3] <= 1000000;
         if (!rectOk || cols < 1 || rows < 1 || (long long)cols * rows < (long long)n * n * n || (long long)cols * rows > 4000000)
@@ -360,6 +410,7 @@ bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) 
         out.probeCols = cols;
         out.probeRows = rows;
         for (int i = 0; i < 4; i++) out.probeRect[i] = r[i] / 1e6;
+        if (end > 0 && readShaped(line.c_str() + end, out) < 0) return fail("bad calibration pattern levels");
         return true;
     }
     int size = 0;
@@ -375,6 +426,9 @@ bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) 
                 return fail("not a ProMatch LUT (expected PMLUT3 <id> <name> <size> <lo> <hi> <data>)");
         }
         out.name = percentDecode(name);
+        const int shaped = readShaped(text.c_str() + consumed, out);
+        if (shaped < 0) return fail("bad LUT domain");
+        consumed += shaped;
     } else if (text.compare(0, 6, "PMLUT2") == 0) {
         if (std::sscanf(head.c_str(), "PMLUT2 %ld %d %f %f %n", &id, &size, &lo, &hi, &consumed) != 4 || consumed <= 0)
             return fail("not a ProMatch LUT (expected PMLUT2 <id> <size> <lo> <hi> <data>)");
@@ -445,8 +499,8 @@ std::string toEmbeddedText(const Lut3D& lut, long id, const std::string& name) {
         b64.push_back(i + 2 < bytes.size() ? kB64[n & 63] : '=');
     }
     char head[96];
-    std::snprintf(head, sizeof(head), " %d %.9g %.9g ", lut.size, double(lo), double(hi));
-    return "PMLUT3 " + std::to_string(id) + " " + percentEncode(name) + head + b64;
+    std::snprintf(head, sizeof(head), " %d %.9g %.9g", lut.size, double(lo), double(hi));
+    return "PMLUT3 " + std::to_string(id) + " " + percentEncode(name) + head + shapedText(lut) + " " + b64;
 }
 
 // Fast content hash for the cache (64-bit words, multiply-xorshift).

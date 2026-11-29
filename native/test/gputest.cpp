@@ -72,14 +72,17 @@ static std::vector<float> cpuRef(const pm::Lut3D& lut, std::vector<float> px, in
 static const int kProbe = 17;
 // Over part of the frame, as for a clip reframed in a vertical sequence: the
 // kernels must put each cell where the CPU does, and leave black around it.
+// Its levels are shaped (build 21: each channel its own domain and shaper),
+// so the kernels' level maths is checked too.
 static pm::Lut3D probeLut() {
     pm::Lut3D p;
-    pm::parseEmbeddedText("PMLUTP 17 53 93 300000 20000 650000 990000", p);
+    pm::parseEmbeddedText("PMLUTP 17 53 93 300000 20000 650000 990000 S 0 50000 100000 562500 700000 1000000 2000000 1000000 1500000", p);
     return p;
 }
 static std::vector<float> probeRef(int w, int h, bool half) {
     std::vector<float> px(size_t(w) * h * 4);
-    pm::fillProbeF(kProbe, pm::probeArea(probeLut(), w, h), pm::ImageF{px.data(), w, h, long(w) * 16, pm::Layout::BGRA});
+    const pm::Lut3D levels = probeLut();
+    pm::fillProbeF(kProbe, pm::probeArea(levels, w, h), pm::ImageF{px.data(), w, h, long(w) * 16, pm::Layout::BGRA}, &levels);
     if (half)
         for (auto& v : px) v = fromHalf(toHalf(v));
     return px;
@@ -94,6 +97,12 @@ static LutKernelArgs probeArgs(LutKernelArgs a) {
     a.probeY0 = pa.y0;
     a.probeX1 = pa.x1;
     a.probeY1 = pa.y1;
+    const pm::Lut3D levels = probeLut();
+    for (int c = 0; c < 3; c++) {
+        a.dmin[c] = levels.domainMin[c];
+        a.dmax[c] = levels.domainMax[c];
+        a.shaper[c] = levels.shaper[c];
+    }
     return a;
 }
 
@@ -134,6 +143,7 @@ static LutKernelArgs argsFor(const pm::Lut3D& lut, int w, int h, bool half, floa
     for (int c = 0; c < 3; c++) {
         a.dmin[c] = lut.domainMin[c];
         a.dmax[c] = lut.domainMax[c];
+        a.shaper[c] = lut.shaper[c];
     }
     a.amount = amount;
     return a;
@@ -286,6 +296,13 @@ int main(int argc, char** argv) {
         f.bgra[i + 3] = uint8_t(raw[i + 3]) / 255.f;
     }
     const float amount = argc > 5 ? float(std::atof(argv[5])) : 1.f;
+    // "shaped" (6th argument): the same data looked up through a domain and shaper (build 21).
+    if (argc > 6 && std::strcmp(argv[6], "shaped") == 0)
+        for (int c = 0; c < 3; c++) {
+            lut.domainMin[c] = 0.05f * c;
+            lut.domainMax[c] = 0.8f + 0.1f * c;
+            lut.shaper[c] = 2.f - 0.5f * c;
+        }
     int rc = runOpenCl(lut, f, amount);
 #if PM_HAS_CUDA
     rc |= runCuda(lut, f, amount);

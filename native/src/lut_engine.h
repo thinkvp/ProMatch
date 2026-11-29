@@ -3,6 +3,7 @@
 // (native/test/lutapply.cpp).
 #pragma once
 
+#include <cmath>
 #include <cstdio>
 
 #include <cstdint>
@@ -26,6 +27,12 @@ struct Lut3D {
     std::string name;
     float domainMin[3] = {0, 0, 0};
     float domainMax[3] = {1, 1, 1};
+    // Build 21+: a shaper per channel, so the grid's points sit where the
+    // picture changes fastest. The lookup takes u = t^shaper with t the input
+    // over the domain (0..1, clamped); the calibration pattern draws level
+    // i/(n-1) as domainMin + (domainMax - domainMin) * (i/(n-1))^(1/shaper),
+    // the same points. 1 = none (a plain domain). See shapeUnit/shapeLevel.
+    float shaper[3] = {1, 1, 1};
     // size^3 * 3 floats, red fastest (the .cube order, same as src/core/lut.ts).
     std::vector<float> data;
 };
@@ -35,6 +42,12 @@ bool parseCube(const std::string& text, Lut3D& out, std::string* error = nullptr
 
 // Tetrahedral lookup of one RGB triple. Input is clamped to the LUT domain.
 void sampleTetra(const Lut3D& lut, const float in[3], float out[3]);
+
+// The shaper (Lut3D::shaper): grid position (0..1) of t (0..1, over the
+// domain), and the inverse, t of grid position u. Keep in step with the
+// kernels and src/core/lut.ts.
+inline float shapeUnit(float t, float p) { return p == 1.f ? t : std::pow(t, p); }
+inline float shapeLevel(float u, float p) { return p == 1.f ? u : std::pow(u, 1.f / p); }
 
 // Channel order of a 4-channel pixel buffer.
 enum class Layout { BGRA, ARGB, RGBA };
@@ -77,10 +90,12 @@ struct ProbeArea {
 // The area for a pattern `lut` in a width x height frame: its own grid and
 // rectangle if the text gave them, else probeGrid's over the whole frame.
 ProbeArea probeArea(const Lut3D& lut, int width, int height);
-// The pattern's colour at pixel (x, y).
-void probeColour(int n, const ProbeArea& a, int x, int y, float out[3]);
-void fillProbe8(int n, const ProbeArea& a, const Image8& dst);
-void fillProbeF(int n, const ProbeArea& a, const ImageF& dst);
+// The pattern's colour at pixel (x, y). With `levels` (build 21+), each
+// channel's levels span its domain through its shaper (Lut3D::shaper)
+// instead of 0..1.
+void probeColour(int n, const ProbeArea& a, int x, int y, float out[3], const Lut3D* levels = nullptr);
+void fillProbe8(int n, const ProbeArea& a, const Image8& dst, const Lut3D* levels = nullptr);
+void fillProbeF(int n, const ProbeArea& a, const ImageF& dst, const Lut3D* levels = nullptr);
 
 // ---------------------------------------------------------- embedded LUTs
 // A LUT stored in the effect itself (an arbitrary-data parameter), so the
@@ -94,6 +109,10 @@ void fillProbeF(int n, const ProbeArea& a, const ImageF& dst);
 // "PMLUTP <n>" for the calibration pattern over the whole frame, or
 // "PMLUTP <n> <cols> <rows> <x0> <y0> <x1> <y1>" over part of it (the corners
 // in millionths of the width and height), and "PMLUT0" for none.
+// Build 21+: both PMLUT3 and the placed PMLUTP may carry a shaped domain
+// after their numbers: "S <lo r g b> <hi r g b> <shaper r g b>", nine
+// integers in millionths (Lut3D::shaper). Older builds can't read it, so the
+// panel sends it only to build 21+.
 // Premiere stores a script's string in the parameter as-is, UTF-16LE, without
 // calling the effect's scan callback (spike P9), so the parameter's bytes are
 // that text in UTF-16LE. ASCII is accepted too.

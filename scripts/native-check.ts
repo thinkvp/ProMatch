@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type Lut3D, applyLutToPixels, parseCube, toEmbeddedText } from '../src/core/lut.ts'
+import { type Lut3D, applyLutToPixels, bakeLut, parseCube, quantiseShape, toEmbeddedText } from '../src/core/lut.ts'
 import { readPng } from './png.ts'
 import { dataDir } from './data-dir.ts'
 
@@ -114,3 +114,9 @@ for (const f32 of [false, true]) {
 const embeddedPath = join(dir, 'embedded.txt')
 writeFileSync(embeddedPath, toEmbeddedText(lut, 4242, 'ProMatch – C0779 (A)'))
 console.log('embedded text, decoded by the effect:', execFileSync(tool, ['--embedded', cubePath, embeddedPath], { encoding: 'utf8' }).trim())
+
+// The shaped domain (effect build 21+): the effect's own checks, and the panel's shaped text read in C++.
+const shapedPath = join(dir, 'shaped.txt')
+const shape = quantiseShape({ lo: [0.0625, 0.0625, 0.0625], hi: [0.5625, 0.5625, 0.5625], p: [2.75, 2.75, 2.75] })
+writeFileSync(shapedPath, toEmbeddedText(bakeLut(17, (w) => w, shape), 4243, 'shaped'))
+console.log('shaped domain, in the effect:', execFileSync(tool, ['--shaper', shapedPath], { encoding: 'utf8' }).trim().replace(/\n/g, ' '))

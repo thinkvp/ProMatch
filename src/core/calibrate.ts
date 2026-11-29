@@ -21,7 +21,7 @@
  */
 import type { Vec3 } from './color.ts'
 import { solve } from './linalg.ts'
-import { type Lut3D, bakeLut, sampleLutTetra } from './lut.ts'
+import { type Lut3D, type Shape, bakeLut, quantiseShape, sampleLutTetra, shapeAt, shapePos, shapeText } from './lut.ts'
 import type { RgbaImage } from './sample.ts'
 
 /** Grid size of the pattern: 17³ = 4913 colours, ~20 px cells at 1080p. */
@@ -54,11 +54,13 @@ export interface ProbePlacement {
  * the whole frame, or as placed (effect build 12+; the corners in millionths,
  * so no locale can misread them).
  */
-export function probeText(n = PROBE_N, place?: ProbePlacement): string {
-  if (!place) return `PMLUTP ${n}`
+export function probeText(n = PROBE_N, place?: ProbePlacement, shape?: Shape): string {
+  // Shaped levels (effect build 21+): see chooseShape.
+  const levels = shape ? shapeText(shape) : ''
+  if (!place) return `PMLUTP ${n}${levels}`
   const m = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 1e6)
   const r = place.clip
-  return `PMLUTP ${n} ${place.cols} ${place.rows} ${m(r.x0)} ${m(r.y0)} ${m(r.x1)} ${m(r.y1)}`
+  return `PMLUTP ${n} ${place.cols} ${place.rows} ${m(r.x0)} ${m(r.y0)} ${m(r.x1)} ${m(r.y1)}${levels}`
 }
 
 /**
@@ -154,10 +156,11 @@ export function probeLayout(n: number, width: number, height: number): { cols: n
   return { cols, rows: Math.ceil(count / cols) }
 }
 
-/** Pattern colour of cell idx: red fastest, like a LUT. */
-export function probeColour(n: number, idx: number): Vec3 {
+/** Pattern colour of cell idx: red fastest, like a LUT; with `shape`, at its levels (pm::probeColour). */
+export function probeColour(n: number, idx: number, shape?: Shape): Vec3 {
   const k = 1 / (n - 1)
-  return [(idx % n) * k, (Math.floor(idx / n) % n) * k, Math.floor(idx / (n * n)) * k]
+  const u: Vec3 = [(idx % n) * k, (Math.floor(idx / n) % n) * k, Math.floor(idx / (n * n)) * k]
+  return shape ? [shapeAt(shape, 0, u[0]), shapeAt(shape, 1, u[1]), shapeAt(shape, 2, u[2])] : u
 }
 
 export interface Calibration {
@@ -166,6 +169,8 @@ export interface Calibration {
   table: number[]
   /** The pattern came back upside down (GPU frames can be bottom-up). */
   flipped: boolean
+  /** The pattern's levels were shaped (chooseShape): the table is on that grid. */
+  shape?: Shape
   /**
    * How surely the pattern was read, 0..1: the share of neighbouring cells
    * where more of a channel drawn also shows at least as much of that
@@ -246,7 +251,7 @@ export function readProbe(img: RgbaImage, n = PROBE_N, place?: ProbePlacement): 
 }
 
 /** D as a LUT: working-space colour in, displayed colour out. */
-const displayLut = (cal: Calibration): Lut3D => ({ size: cal.n, data: Float32Array.from(cal.table) })
+const displayLut = (cal: Calibration): Lut3D => ({ size: cal.n, data: Float32Array.from(cal.table), shape: cal.shape })
 
 /**
  * The working-space colour (0..1) that D shows as `want`, nearest to `start`.
@@ -262,7 +267,9 @@ function invert(D: Lut3D, want: Vec3, start: Vec3): Vec3 {
     return [tmp[0], tmp[1], tmp[2]]
   }
   const clamp = (v: number) => Math.min(1, Math.max(0, v))
-  const h = 0.25 / (D.size - 1)
+  // A quarter of a cell (of the shaped domain, when there is one).
+  const span = D.shape ? Math.min(...D.shape.hi.map((hi, c) => hi - D.shape!.lo[c])) : 1
+  const h = (0.25 * span) / (D.size - 1)
   let x: Vec3 = [clamp(start[0]), clamp(start[1]), clamp(start[2])]
   let f = at(x).map((v, c) => v - want[c]) as Vec3
   let err = f[0] ** 2 + f[1] ** 2 + f[2] ** 2
@@ -338,12 +345,12 @@ export function workingLut(cal: Calibration, match: (displayed: Vec3) => Vec3, s
         best = idx
       }
     }
-    const c = w.map((v) => Math.round(Math.min(1, Math.max(0, v)) * (n - 1)))
+    const c = w.map((v, ch) => Math.round((cal.shape ? shapePos(cal.shape, ch, v) : Math.min(1, Math.max(0, v))) * (n - 1)))
     for (let b = Math.max(0, c[2] - 3); b <= Math.min(n - 1, c[2] + 3); b++)
       for (let g = Math.max(0, c[1] - 3); g <= Math.min(n - 1, c[1] + 3); g++)
         for (let r = Math.max(0, c[0] - 3); r <= Math.min(n - 1, c[0] + 3); r++) look(r + g * n + b * n * n)
     for (const idx of coarse) look(idx)
-    return probeColour(n, best)
+    return probeColour(n, best, cal.shape)
   }
   return bakeLut(size, (w) => {
     sampleLutTetra(D, w[0], w[1], w[2], shown)
@@ -356,7 +363,69 @@ export function workingLut(cal: Calibration, match: (displayed: Vec3) => Vec3, s
     if (ea < 1e-6) return a
     const b = invert(D, want, nearestCell(want, w))
     return miss(b, want) < ea ? b : a
-  })
+  }, cal.shape)
+}
+
+/**
+ * Where to measure again more closely, from a first, even calibration; null
+ * when it's fine as it is. Something after ProMatch can squeeze the whole
+ * picture into a narrow band of what the effect sees: a log LUT in a Color
+ * Mode Sequence Style over an ACEScct sequence took everything visible into
+ * working values 0.31..0.5, each pattern step multiplying the displayed
+ * value (0.114, 0.251, 0.502, 0.714) and nothing above 0.749. The 17-step
+ * pattern and the effect's 33-step LUT then have a few steps across it, and
+ * the match comes out coarse (measured: up to 50/255 off).
+ *
+ * Along the pattern's greys: the domain is where the display changes (below
+ * it and above it, it's flat to within half a level, so inputs there may
+ * clamp), and the shaper p (1..4) the one that spreads the display's change
+ * most evenly over the 17 levels. Used when it at least halves the biggest
+ * step. The same shape then places the effect LUT's grid (workingLut).
+ */
+export function chooseShape(cal: Calibration): Shape | null {
+  if (cal.shape) return null
+  const n = cal.n
+  const D = displayLut(cal)
+  const grey = (i: number, c: number) => cal.table[(i + i * n + i * n * n) * 3 + c]
+  const eps = 0.5 / 255
+  let loIdx = n - 1
+  let hiIdx = 0
+  for (let c = 0; c < 3; c++) {
+    const vals = Array.from({ length: n }, (_, i) => grey(i, c))
+    const min = Math.min(...vals)
+    const max = Math.max(...vals)
+    if (max - min < 0.2) return null
+    let lo = 0
+    while (lo + 1 < n && vals[lo + 1] <= min + eps) lo++
+    let hi = n - 1
+    while (hi - 1 > 0 && vals[hi - 1] >= max - eps) hi--
+    loIdx = Math.min(loIdx, lo)
+    hiIdx = Math.max(hiIdx, hi)
+  }
+  if (hiIdx - loIdx < 2) return null
+  const lo = loIdx / (n - 1)
+  const hi = hiIdx / (n - 1)
+  const out: Vec3 = [0, 0, 0]
+  const shown = (x: number) => sampleLutTetra(D, x, x, x, out).slice() as Vec3
+  /** The biggest change in what's displayed between neighbouring levels. */
+  const biggestStep = (level: (k: number) => number): number => {
+    let worst = 0
+    let prev = shown(level(0))
+    for (let k = 1; k < n; k++) {
+      const cur = shown(level(k))
+      worst = Math.max(worst, ...cur.map((v, c) => Math.abs(v - prev[c])))
+      prev = cur
+    }
+    return worst
+  }
+  const even = biggestStep((k) => k / (n - 1))
+  let best = { p: 1, step: Infinity }
+  for (let p = 1; p <= 4.001; p += 0.25) {
+    const step = biggestStep((k) => lo + (hi - lo) * (k / (n - 1)) ** (1 / p))
+    if (step < best.step) best = { p, step }
+  }
+  if (even < 0.08 || best.step > even / 2) return null
+  return quantiseShape({ lo: [lo, lo, lo], hi: [hi, hi, hi], p: [best.p, best.p, best.p] })
 }
 
 /**
@@ -402,7 +471,7 @@ export function isIdentity(cal: Calibration, meanTol = 1 / 255, maxTol = 4 / 255
   const count = cal.n ** 3
   let sum = 0
   for (let idx = 0; idx < count; idx++) {
-    const want = probeColour(cal.n, idx)
+    const want = probeColour(cal.n, idx, cal.shape)
     for (let c = 0; c < 3; c++) {
       const d = Math.abs(cal.table[idx * 3 + c] - want[c])
       if (d > maxTol) return false

@@ -5,6 +5,14 @@ the update check compares it with the version the panel was built with.
 
 ## Unreleased
 
+- **Calibration looks closer where the picture is squeezed (effect build 21).** A log LUT in a
+  Sequence Style over an ACEScct sequence fitted everything visible into a fifth of what the
+  effect sees, so the 17-step test pattern and the 33-step LUT had a few steps across it and the
+  applied match came out harsh and off-colour. Apply now notices, measures that band again with
+  the pattern's levels packed into it, and builds the LUT on the same uneven grid (a domain and
+  a power per channel, which the effect applies on the CPU, CUDA, OpenCL and Metal). In a model
+  of that setup the average error went from 6.0 to 2.2/255. Other setups are measured as before.
+  Restart Premiere after updating the effect.
 - **Premiere 27 Color Mode.** ProMatch now reads Color Mode from the saved project, since
   scripting can't see inside it: each clip's operations (toggled off or not) and the sequence's
   own Color Mode Effect, such as a Sequence Style that converts log for every clip.

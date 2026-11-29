@@ -715,9 +715,9 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
     if (lut && lut->probe) {
         const pm::ProbeArea area = pm::probeArea(*lut, output->width, output->height);
         if (isFloat)
-            pm::fillProbeF(lut->probe, area, pm::ImageF{(float*)output->data, output->width, output->height, (long)output->rowbytes, layout});
+            pm::fillProbeF(lut->probe, area, pm::ImageF{(float*)output->data, output->width, output->height, (long)output->rowbytes, layout}, lut.get());
         else
-            pm::fillProbe8(lut->probe, area, pm::Image8{(uint8_t*)output->data, output->width, output->height, (long)output->rowbytes, layout});
+            pm::fillProbe8(lut->probe, area, pm::Image8{(uint8_t*)output->data, output->width, output->height, (long)output->rowbytes, layout}, lut.get());
         return PF_Err_NONE;
     }
     if (!lut || amount <= 0.f) {

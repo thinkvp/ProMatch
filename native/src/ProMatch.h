@@ -9,7 +9,7 @@
 #define PM_MAJOR 1
 #define PM_MINOR 0
 #define PM_BUG   0
-#define PM_BUILD 20
+#define PM_BUILD 21
 // PF_VERSION(1, 0, 0, PF_Stage_DEVELOP, PM_BUILD); must equal AE_Effect_Version in the PiPL.
 #define PM_VERSION_PACKED 524308
 

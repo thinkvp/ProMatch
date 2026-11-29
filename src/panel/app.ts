@@ -23,7 +23,7 @@ import {
   strideFor,
 } from '../core/scopes.ts'
 import { suggestFromMatches } from '../core/geo-auto.ts'
-import { type Calibration, type ClipGeometry, type ColourSetup, PROBE_N, type ProbePlacement, isIdentity, needsCalibration, probePlacement, probeText, readProbe, setupKey, setupName, workingLut } from '../core/calibrate.ts'
+import { type Calibration, type ClipGeometry, type ColourSetup, PROBE_N, type ProbePlacement, chooseShape, isIdentity, needsCalibration, probePlacement, probeText, readProbe, setupKey, setupName, workingLut } from '../core/calibrate.ts'
 import { type FracRect, cropBox, turnBack } from '../core/capture.ts'
 import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModePhrase, colorModeUnknown, premiereConverts } from '../core/colormode.ts'
 import type { ColorModeOp } from '../core/prproj.ts'
@@ -303,6 +303,8 @@ export class App {
   /** Each frame's caption before a capture ("match to this"), for New match. */
   private metaDefault: Record<Role, string> = { source: '', target: '' }
   private previewLut: Record<Role, Lut3D | null> = { source: null, target: null }
+  /** Where the last calibration's pattern was placed (calibrate: as asked, or refitted for Scale to Frame Size). */
+  private patternPlace: ProbePlacement | undefined
   private detail: Record<Role, { lut: Lut3D; canvas: HTMLCanvasElement } | null> = { source: null, target: null }
   private detailTimer: Record<Role, ReturnType<typeof setTimeout> | null> = { source: null, target: null }
   private detailCanvas: Record<Role, HTMLCanvasElement | null> = { source: null, target: null }
@@ -1901,6 +1903,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * real LUT.
    */
   private async calibrate(id: number, geometry: ClipGeometry | null, place: ProbePlacement | undefined): Promise<Calibration> {
+    this.patternPlace = place
     try {
       return await this.readPattern(id, place, true)
     } catch (e) {
@@ -1916,7 +1919,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
         log(`Test pattern not found (${(e as Error).message.split('.')[0]}); trying again as for a clip with Scale to Frame Size on…`)
         await host.applyMatch(id, probeText(PROBE_N, fitted))
         try {
-          return await this.readPattern(id, fitted, false)
+          const cal = await this.readPattern(id, fitted, false)
+          this.patternPlace = fitted
+          return cal
         } catch {
           // Report the first: it's the likelier setup.
         }
@@ -1959,14 +1964,19 @@ Captured in ${setupName(colour)} colour management` : ''}`
    */
   private async effectBuildHint(place: ProbePlacement | undefined): Promise<string> {
     if (!place) return ''
+    const build = await this.effectBuild()
+    if (build !== null && build < 12) return `. Premiere is running ProMatch effect build ${build}, which can't place the pattern on a reframed clip: restart Premiere to load the updated effect`
+    return ''
+  }
+
+  /** The effect build Premiere loaded last (effect.log's last GlobalSetup line), or null when there's no log. */
+  private async effectBuild(): Promise<number | null> {
     try {
       const builds = [...(await files.readText(files.join(files.dataDir(), 'effect.log'))).matchAll(/GlobalSetup build (\d+)/g)]
-      const build = builds.length ? Number(builds[builds.length - 1][1]) : null
-      if (build !== null && build < 12) return `. Premiere is running ProMatch effect build ${build}, which can't place the pattern on a reframed clip: restart Premiere to load the updated effect`
+      return builds.length ? Number(builds[builds.length - 1][1]) : null
     } catch {
-      // No log: say nothing.
+      return null
     }
-    return ''
   }
 
   /**
@@ -2046,7 +2056,12 @@ Captured in ${setupName(colour)} colour management` : ''}`
         const saved = await this.calibrations()
         // Measured afresh after each new target capture (another clip, or
         // something after the effect may have changed), else reused.
-        let cal: Calibration | null = this.recalibrate ? null : (saved[key] ?? null)
+        // A shaped calibration needs effect build 21+ to show its pattern and read its LUT.
+        const build = await this.effectBuild()
+        // And one measured evenly that a closer look would improve is measured again (made before build 21).
+        const usable = (c: Calibration | undefined) =>
+          !c ? null : c.shape ? ((build ?? 0) >= 21 ? c : null) : (build ?? 0) >= 21 && chooseShape(c) ? null : c
+        let cal: Calibration | null = this.recalibrate ? null : usable(saved[key])
         if (!cal) {
           // The pattern goes where the clip at the playhead shows on screen.
           let geometry: ClipGeometry | null = null
@@ -2067,13 +2082,26 @@ Captured in ${setupName(colour)} colour management` : ''}`
             try {
               if (placeError) throw placeError
               cal = await this.calibrate(id, geometry, place)
+              // Something after ProMatch squeezes the picture: measure again where it changes (build 21+).
+              const shape = (build ?? 0) >= 21 ? chooseShape(cal) : null
+              if (shape) {
+                log(`  The picture after ProMatch only changes over working values ${shape.lo[0].toFixed(3)}–${shape.hi[0].toFixed(3)}: measuring that part more closely…`)
+                await host.applyMatch(id, probeText(PROBE_N, this.patternPlace, shape))
+                try {
+                  cal = { ...(await this.readPattern(id, this.patternPlace, false)), shape }
+                } catch (e) {
+                  log(`  Couldn't measure it more closely (${(e as Error).message}); using the first measurement.`, 'warn')
+                }
+              }
               saved[key] = cal
               await files.writeTextAtomic(files.join(files.dataDir(), 'calibration.json'), JSON.stringify(saved))
               this.recalibrate = false
               log(`Calibrated for ${what}: pattern read ${(cal.fit * 100).toFixed(1)}% consistent${cal.flipped ? ' (upside down)' : ''}.`)
             } catch (e) {
               log(`Calibration failed: ${(e as Error).message}`, 'error')
-              cal = saved[key] ?? null
+              // Any earlier one the effect can use, even if a closer look would have been better.
+              const earlier = saved[key]
+              cal = earlier && (!earlier.shape || (build ?? 0) >= 21) ? earlier : null
               calWarn = cal
                 ? `Could not calibrate afresh (${escapeHtml((e as Error).message)}), so the calibration measured earlier for ${escapeHtml(what)} was used.`
                 : `Could not calibrate for ${escapeHtml(what)}: ${escapeHtml((e as Error).message)}. The match was applied as for Rec.709, so it will look wrong in this sequence until it is calibrated: fix that and press <b>Apply</b> again.`

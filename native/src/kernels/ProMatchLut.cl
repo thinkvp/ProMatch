@@ -8,6 +8,10 @@ float pmUnit(float v, float lo, float hi) {
     return isnan(v) ? 0.f : v;
 }
 
+// The shaper (pm::shapeUnit / pm::shapeLevel): grid position of t, and t of a pattern level.
+float pmShape(float t, float p) { return p == 1.f ? t : pow(t, p); }
+float pmLevel(float u, float lo, float hi, float p) { return lo + (hi - lo) * (p == 1.f ? u : pow(u, 1.f / p)); }
+
 // One BGRA pixel of a Premiere GPU frame: 4 floats, or 4 halves when is16f.
 // src and dst may be the same frame. Pitches are in pixels. probe > 0 draws
 // the calibration pattern (n = probe, in a probeCols x probeRows grid over
@@ -16,7 +20,7 @@ __kernel void ProMatchLut(__global const void* src, int srcPitch, __global void*
                           int width, int height, __global const float* lut, int size, float dminR, float dminG,
                           float dminB, float dmaxR, float dmaxG, float dmaxB, float amount,
                           int probe, int probeCols, int probeRows, int probeX0, int probeY0, int probeX1,
-                          int probeY1) {
+                          int probeY1, float shR, float shG, float shB) {
     const int x = get_global_id(0);
     const int y = get_global_id(1);
     if (x >= width || y >= height) return;
@@ -31,7 +35,8 @@ __kernel void ProMatchLut(__global const void* src, int srcPitch, __global void*
         const float k = 1.f / (float)(probe - 1);
         float4 q = (float4)(0.f, 0.f, 0.f, 1.f);
         if (inArea && idx < probe * probe * probe)
-            q = (float4)((float)(idx / (probe * probe)) * k, (float)(idx / probe % probe) * k, (float)(idx % probe) * k, 1.f);
+            q = (float4)(pmLevel((float)(idx / (probe * probe)) * k, dminB, dmaxB, shB), pmLevel((float)(idx / probe % probe) * k, dminG, dmaxG, shG),
+                         pmLevel((float)(idx % probe) * k, dminR, dmaxR, shR), 1.f);
         if (is16f)
             vstore_half4_rte(q, di, (__global half*)dst);
         else
@@ -43,7 +48,8 @@ __kernel void ProMatchLut(__global const void* src, int srcPitch, __global void*
     const float b = p.x, g = p.y, r = p.z, a = p.w;
 
     const int n = size - 1;
-    const float u[3] = {pmUnit(r, dminR, dmaxR) * n, pmUnit(g, dminG, dmaxG) * n, pmUnit(b, dminB, dmaxB) * n};
+    const float u[3] = {pmShape(pmUnit(r, dminR, dmaxR), shR) * n, pmShape(pmUnit(g, dminG, dmaxG), shG) * n,
+                        pmShape(pmUnit(b, dminB, dmaxB), shB) * n};
     int k[3];
     float f[3];
     for (int c = 0; c < 3; c++) {

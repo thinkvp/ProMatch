@@ -10,6 +10,10 @@ __device__ __forceinline__ float pmUnit(float v, float lo, float hi) {
     return v == v ? v : 0.f;  // NaN
 }
 
+// The shaper (pm::shapeUnit / pm::shapeLevel): grid position of t, and t of a pattern level.
+__device__ __forceinline__ float pmShape(float t, float p) { return p == 1.f ? t : powf(t, p); }
+__device__ __forceinline__ float pmLevel(float u, float lo, float hi, float p) { return lo + (hi - lo) * (p == 1.f ? u : powf(u, 1.f / p)); }
+
 // One BGRA pixel of a Premiere GPU frame: 4 floats, or 4 halves when is16f.
 // src and dst may be the same frame. Pitches are in pixels. probe > 0 draws
 // the calibration pattern (n = probe, in a probeCols x probeRows grid over
@@ -18,7 +22,7 @@ extern "C" __global__ void ProMatchLut(const void* src, int srcPitch, void* dst,
                                        int height, const float* __restrict__ lut, int size, float dminR, float dminG,
                                        float dminB, float dmaxR, float dmaxG, float dmaxB, float amount,
                                        int probe, int probeCols, int probeRows, int probeX0, int probeY0,
-                                       int probeX1, int probeY1) {
+                                       int probeX1, int probeY1, float shR, float shG, float shB) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
@@ -33,9 +37,9 @@ extern "C" __global__ void ProMatchLut(const void* src, int srcPitch, void* dst,
         const float k = 1.f / (float)(probe - 1);
         float pr = 0.f, pg = 0.f, pb = 0.f;
         if (inArea && idx < probe * probe * probe) {
-            pr = (float)(idx % probe) * k;
-            pg = (float)(idx / probe % probe) * k;
-            pb = (float)(idx / (probe * probe)) * k;
+            pr = pmLevel((float)(idx % probe) * k, dminR, dmaxR, shR);
+            pg = pmLevel((float)(idx / probe % probe) * k, dminG, dmaxG, shG);
+            pb = pmLevel((float)(idx / (probe * probe)) * k, dminB, dmaxB, shB);
         }
         if (is16f) {
             ushort4 h;
@@ -66,7 +70,8 @@ extern "C" __global__ void ProMatchLut(const void* src, int srcPitch, void* dst,
     }
 
     const int n = size - 1;
-    const float u[3] = {pmUnit(r, dminR, dmaxR) * n, pmUnit(g, dminG, dmaxG) * n, pmUnit(b, dminB, dmaxB) * n};
+    const float u[3] = {pmShape(pmUnit(r, dminR, dmaxR), shR) * n, pmShape(pmUnit(g, dminG, dmaxG), shG) * n,
+                        pmShape(pmUnit(b, dminB, dmaxB), shB) * n};
     int k[3];
     float f[3];
     for (int c = 0; c < 3; c++) {

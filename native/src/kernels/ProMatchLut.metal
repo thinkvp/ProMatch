@@ -11,6 +11,7 @@ struct LutKernelArgs {
     float dmin[3], dmax[3], amount;
     int probe, probeCols, probeRows;
     int probeX0, probeY0, probeX1, probeY1;
+    float shaper[3];
 };
 
 static float pmUnit(float v, float lo, float hi) {
@@ -18,6 +19,10 @@ static float pmUnit(float v, float lo, float hi) {
     v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
     return isnan(v) ? 0.f : v;
 }
+
+// The shaper (pm::shapeUnit / pm::shapeLevel): grid position of t, and t of a pattern level.
+static float pmShape(float t, float p) { return p == 1.f ? t : pow(t, p); }
+static float pmLevel(float u, float lo, float hi, float p) { return lo + (hi - lo) * (p == 1.f ? u : pow(u, 1.f / p)); }
 
 // One BGRA pixel of a Premiere GPU frame: 4 floats, or 4 halves when is16f.
 // src and dst may be the same buffer. Pitches are in pixels. probe > 0 draws
@@ -40,7 +45,9 @@ kernel void ProMatchLut(device const uchar* src [[buffer(0)]], device uchar* dst
                         int(long(x - a.probeX0) * a.probeCols / (a.probeX1 - a.probeX0));
         const float k = 1.f / float(n - 1);
         float4 q = float4(0.f, 0.f, 0.f, 1.f);
-        if (inArea && idx < n * n * n) q = float4(float(idx / (n * n)) * k, float(idx / n % n) * k, float(idx % n) * k, 1.f);
+        if (inArea && idx < n * n * n)
+            q = float4(pmLevel(float(idx / (n * n)) * k, a.dmin[2], a.dmax[2], a.shaper[2]), pmLevel(float(idx / n % n) * k, a.dmin[1], a.dmax[1], a.shaper[1]),
+                       pmLevel(float(idx % n) * k, a.dmin[0], a.dmax[0], a.shaper[0]), 1.f);
         if (a.is16f)
             ((device half4*)dst)[di] = half4(q);
         else
@@ -52,8 +59,8 @@ kernel void ProMatchLut(device const uchar* src [[buffer(0)]], device uchar* dst
     const float b = p.x, g = p.y, r = p.z, al = p.w;
 
     const int n = a.size - 1;
-    const float u[3] = {pmUnit(r, a.dmin[0], a.dmax[0]) * n, pmUnit(g, a.dmin[1], a.dmax[1]) * n,
-                        pmUnit(b, a.dmin[2], a.dmax[2]) * n};
+    const float u[3] = {pmShape(pmUnit(r, a.dmin[0], a.dmax[0]), a.shaper[0]) * n, pmShape(pmUnit(g, a.dmin[1], a.dmax[1]), a.shaper[1]) * n,
+                        pmShape(pmUnit(b, a.dmin[2], a.dmax[2]), a.shaper[2]) * n};
     int k[3];
     float f[3];
     for (int c = 0; c < 3; c++) {

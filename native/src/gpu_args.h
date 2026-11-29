@@ -13,8 +13,11 @@ struct LutKernelArgs {
     // (pm::ProbeArea).
     int probe = 0, probeCols = 1, probeRows = 1;
     int probeX0 = 0, probeY0 = 0, probeX1 = 1, probeY1 = 1;
+    // Build 21+: the shaper per channel (pm::Lut3D::shaper); for the pattern,
+    // with dmin/dmax, where its levels go.
+    float shaper[3] = {1.f, 1.f, 1.f};
 };
 
-static_assert(sizeof(LutKernelArgs) == 80, "Metal's copy of LutKernelArgs assumes this layout");
+static_assert(sizeof(LutKernelArgs) == 92, "Metal's copy of LutKernelArgs assumes this layout");
 
 }  // namespace pmgpu

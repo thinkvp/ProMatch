@@ -11,7 +11,7 @@ import {
   luminance,
 } from '../src/core/color.ts'
 import { DEFAULT_OPTIONS, type MatchOptions, type PairInput, applyModel, crossValidate, disagreeing, fitMatch, reportPairs } from '../src/core/match.ts'
-import { bakeLut, embeddedId, embeddedName, parseCube, parseEmbeddedText, sampleLut, sampleLutTetra, toCube, toEmbeddedText } from '../src/core/lut.ts'
+import { bakeLut, embeddedId, embeddedName, parseCube, parseEmbeddedText, quantiseShape, sampleLut, sampleLutTetra, shapeAt, toCube, toEmbeddedText } from '../src/core/lut.ts'
 import { sampleDisc } from '../src/core/sample.ts'
 import { analyse } from '../src/core/analysis.ts'
 import { type Qualifier, SKIN_HUE_DEG, convexHull, hueMap, hueToX, inQualifier, insidePolygon, isolate, lumaStats, parade, pixelIndices, qualifierPlanes, xToHue, ycbcr } from '../src/core/scopes.ts'
@@ -19,7 +19,7 @@ import { suggestPairs } from '../src/core/auto.ts'
 import type { FaceMesh } from '../src/core/faces.ts'
 import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
-import { type ClipGeometry, PROBE_N, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
+import { type Calibration, type ClipGeometry, PROBE_N, chooseShape, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
 import { type ColorModeOp, describeColourSpace, logColourManagementFromProject, sequenceClipsFromProject, sequenceColorModeFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
 import { activeOps, checkLogConversion, colorModeAfter, colorModeKey, colorModePhrase } from '../src/core/colormode.ts'
 import { stripColourChunks } from '../src/core/png.ts'
@@ -241,6 +241,48 @@ function heldOutError(opts: MatchOptions, train: Vec3[], test: Vec3[], cam: (c: 
   for (let i = 0; i < lut.data.length; i++) embedDiff = Math.max(embedDiff, Math.abs(lut.data[i] - unpacked.data[i]))
   check('embedded LUT text round-trips, match ID included', unpacked.size === 33 && embedDiff * 255 < 0.01 && embeddedId(embedded) === 4242 && embeddedName(embedded) === 'ProMatch – C0779 (A)', `max ${(embedDiff * 255).toFixed(4)}/255, ${(embedded.length / 1024).toFixed(0)} KB vs .cube ${(toCube(lut, 't').length / 1024).toFixed(0)} KB`)
   check('33³ LUT reproduces the model (tetrahedral)', worstTetra < 1.5, `worst interpolation ΔE ${worstTetra.toFixed(2)}`)
+  check('  ...and an unshaped LUT carries no S block (older effects read it as before)', !/ S \d/.test(embedded.slice(0, 80)) && !unpacked.shape)
+}
+
+{
+  // The shaped domain (effect build 21+): the grid where the picture changes, as the effect reads it.
+  const shape = quantiseShape({ lo: [0.05, 0.1, 0], hi: [0.6, 0.7, 0.5625], p: [2.5, 1, 1.5] })
+  const f = (x: Vec3): Vec3 => [x[0] ** 2, x[1] * 0.5 + 0.1, 1 - x[2]]
+  const lut = bakeLut(9, f, shape)
+  const tmp: Vec3 = [0, 0, 0]
+  let worst = 0
+  for (let i = 0; i < 9; i++) {
+    const w: Vec3 = [shapeAt(shape, 0, i / 8), shapeAt(shape, 1, (8 - i) / 8), shapeAt(shape, 2, Math.floor(i / 2) / 8)]
+    sampleLutTetra(lut, w[0], w[1], w[2], tmp)
+    worst = Math.max(worst, ...f(w).map((v, c) => Math.abs(v - tmp[c])))
+  }
+  check('shaped LUT: baked at the shaped points, exact there', worst < 1e-6, `worst ${worst}`)
+  sampleLutTetra(lut, 0.9, 0, 0.3, tmp)
+  check('  ...inputs outside the domain clamp to its edges', Math.abs(tmp[0] - shape.hi[0] ** 2) < 1e-6 && Math.abs(tmp[1] - (shape.lo[1] * 0.5 + 0.1)) < 1e-6)
+  const text = toEmbeddedText(lut, 7, 'shaped')
+  const back = parseEmbeddedText(text)!
+  check('  ...its text carries the domain in millionths, as the effect reads it', text.includes(' S 50000 100000 0 600000 700000 562500 2500000 1000000 1500000 ') && JSON.stringify(back.shape) === JSON.stringify(shape) && embeddedId(text) === 7 && embeddedName(text) === 'shaped')
+  let diff = 0
+  for (let i = 0; i < lut.data.length; i++) diff = Math.max(diff, Math.abs(lut.data[i] - back.data[i]))
+  check('  ...and its data unchanged by it', diff * 255 < 0.01)
+  check('pattern levels follow the shape (pm::probeColour)', probeText(17, undefined, shape) === 'PMLUTP 17 S 50000 100000 0 600000 700000 562500 2500000 1000000 1500000' &&
+    Math.abs(probeColour(17, 8, shape)[0] - (0.05 + 0.55 * 0.5 ** (1 / 2.5))) < 1e-6 && Math.abs(probeColour(17, 16 * 17, shape)[1] - 0.7) < 1e-6 && probeColour(17, 0, shape)[2] === 0)
+  // A squeezed chain (a log LUT over ACEScct, as measured: greys 0.114, 0.251, 0.502, 0.714 a step apart, nothing over 0.749).
+  const X = [0, 0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, 0.5, 0.5625, 1]
+  const Y = [0.008, 0.0085, 0.016, 0.027, 0.051, 0.114, 0.251, 0.502, 0.714, 0.749, 0.749]
+  const curve = (x: number) => {
+    let i = 0
+    while (i < X.length - 2 && x > X[i + 1]) i++
+    return Y[i] + ((Y[i + 1] - Y[i]) * (x - X[i])) / (X[i + 1] - X[i])
+  }
+  const measured = (fn: (x: number) => number): Calibration => {
+    const table: number[] = []
+    for (let idx = 0; idx < 17 ** 3; idx++) table.push(...probeColour(17, idx).map(fn))
+    return { n: 17, table, flipped: false, fit: 1 }
+  }
+  const squeezed = chooseShape(measured(curve))
+  check('chooseShape: a squeezed picture gets a domain where it changes, points packed towards the top', !!squeezed && squeezed.lo[0] === 0.0625 && squeezed.hi[0] === 0.5625 && squeezed.p[0] > 1.5, JSON.stringify(squeezed))
+  check('  ...an even one (or the display itself) gets none', chooseShape(measured((x) => x)) === null && chooseShape(measured((x) => x ** (1 / 2.2))) === null && chooseShape({ ...measured(curve), shape: squeezed! }) === null)
 }
 
 {
