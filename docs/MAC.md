@@ -1,8 +1,9 @@
 # macOS
 
-ProMatch on a Mac: the same CEP panel, the ProMatch effect as a universal `ProMatch.plugin`
-(Apple Silicon and Intel), rendering on Metal or the CPU, and a `.pkg` installer. Built and
-tested on an M1 with Premiere Pro 26.5.2 and macOS 14.1, 2026-11-04.
+ProMatch on a Mac: the same UXP panel, the ProMatch effect as a universal `ProMatch.plugin`
+(Apple Silicon and Intel), rendering on Metal or the CPU, a `.pkg` installer and an uninstaller
+app. The build was first tested on an M1 with Premiere Pro 26.5.2 and macOS 14.1, 2026-11-04,
+with the CEP panel of the time.
 
 ## Building
 
@@ -32,13 +33,8 @@ Once, link the effect into Premiere's plug-in folder (admin):
 sudo mkdir -p "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore" && sudo ln -s "$PWD/native/out/ProMatch.plugin" "/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin"
 ```
 
-and the panel (no admin; also turns on PlayerDebugMode for CSXS 9–14):
-
-```bash
-npm run link
-```
-
-Premiere loads new effects and panels at start-up, so restart it after either.
+and load the panel from `dist-uxp/` in UXP Developer Tools ([DEVELOPMENT.md](DEVELOPMENT.md)).
+Premiere loads new effects at start-up, so restart it after linking or updating the effect.
 
 ### Checks
 
@@ -46,8 +42,6 @@ Premiere loads new effects and panels at start-up, so restart it after either.
   TypeScript one.
 - `native/build/bin/gputest <lut.cube> <frame.rgba> <w> <h> [amount]`: the Metal kernel against
   the CPU engine. It needs GPU access, so run it from Terminal, not a sandboxed shell.
-- In Premiere, `scripts/cdp.mjs` drives the panel over DevTools (port 8094; `CDP_PORT=8095`
-  for the helper, which can open the panel).
 
 ## Packaging
 
@@ -58,10 +52,13 @@ npm run package:mac
 writes `release/ProMatch-<version>-mac.pkg` ([RELEASING.md](RELEASING.md)). Releases don't need
 a Mac for this: the **Mac installer** workflow (`.github/workflows/mac-pkg.yml`) builds and
 attaches the `.pkg` on a GitHub-hosted Mac ([RELEASING.md](RELEASING.md#mac-installer-on-github-actions)).
-It installs the panel
-to `/Library/Application Support/Adobe/CEP/extensions/ProMatch` and the effect to
-`/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin`, empties
-both first (a symlink is removed, not followed), won't install while Premiere or Media Encoder
+It installs the effect to
+`/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ProMatch.plugin` (the old one
+removed first: a symlink is removed, not followed), keeps the panel's `ProMatch.ccx` in
+`/Library/Application Support/ProMatch` and adds it for the signed-in user with Adobe's plugin
+installer (or shows it in the Finder to double-click), removes a pre-0.4 CEP panel, puts
+**Uninstall ProMatch.app** (`installer/mac/uninstall.applescript`, compiled with `osacompile`)
+in `/Applications/ProMatch`, won't install while Premiere or Media Encoder
 is running, and marks the bundle non-relocatable so the Installer can't redirect it to a dev
 copy. No Apple Developer ID, like Syncitol and Unphased: users allow the `.pkg` once
 ([INSTALL.md](INSTALL.md#macos)). Files the Installer puts in place aren't quarantined, so

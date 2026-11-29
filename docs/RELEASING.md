@@ -134,13 +134,10 @@ Set it up once, all from the Windows PC:
 
 ## Dev machine notes
 
-On the Mac, `npm run link` makes `~/Library/Application Support/Adobe/CEP/extensions/ProMatch`,
-and the effect is linked as `/Library/…/MediaCore/ProMatch.plugin` → `native/out/ProMatch.plugin`
-([MAC.md](MAC.md)). The `.pkg` replaces that link with a real copy, so before testing an
-installer, remove the user-folder link (or Premiere sees two panels), and afterwards put both
-links back; the commands are in [MAC.md](MAC.md#dev-install).
-
-On Windows, `npm run link` makes a per-user junction `%APPDATA%\Adobe\CEP\extensions\ProMatch`, and
-`native/PLAN.md` a junction `MediaCore\ProMatch` → `native\out`. With the installer also
-installed, Premiere sees two copies of the panel with the same ID. Remove the junction (or
-uninstall) before testing an installer build, and put it back afterwards.
+On a dev machine the effect is linked into Premiere's plug-in folder (`MediaCore\ProMatch\ProMatch.aex`
+→ `native\out` on Windows, `/Library/…/MediaCore/ProMatch.plugin` → `native/out` on the Mac;
+`native/PLAN.md`, [MAC.md](MAC.md#dev-install)). An installer replaces that link with a real copy,
+so put the link back after testing one. The panel installed from a `.ccx` and the development copy
+in UXP Developer Tools share the plugin ID `com.promatch.uxp`: unload the development copy before
+installing, and add `dist-uxp/manifest.json` again afterwards (installing drops it from UXP
+Developer Tools' list).

@@ -7,24 +7,22 @@ npm install
 ```
 
 ```bash
-npm run build
+npm run build:uxp
 ```
 
-```bash
-npm run link
-```
+This builds the panel and the UXP plugin into `dist-uxp/`. In **UXP Developer Tools** (Creative
+Cloud ▸ Apps): **Add Plugin** → `dist-uxp/manifest.json` → **Load**; after a rebuild, **Reload**
+on its row. The plugin's console is under **Debug** there. The panel is under **Window ▸ UXP
+Plugins ▸ ProMatch (UXP)**. **Ctrl+Shift+D** (**⌘⇧D** on a Mac) shows the Developer section (API
+spikes); the setting is remembered. [UXP.md](UXP.md) has how it works, what Premiere's UXP API
+can't do, and what's read from the saved project instead.
 
-`link` junctions this folder into `%APPDATA%\Adobe\CEP\extensions\ProMatch` (on macOS it
-symlinks it into `~/Library/Application Support/Adobe/CEP/extensions/ProMatch` and turns on
-PlayerDebugMode; see [MAC.md](MAC.md)). Restart Premiere,
-then **Window ▸ Extensions ▸ ProMatch**. DevTools: <http://localhost:8094> while the panel is open.
-**Ctrl+Shift+D** (**⌘⇧D** on a Mac) shows the Developer section (API spikes); the setting is
-remembered.
+The effect: build it and link it into Premiere's plug-in folder once ([below](#the-native-effect);
+on a Mac, [MAC.md](MAC.md#dev-install)).
 
-## The UXP build
-
-`npm run build:uxp` builds the UXP plugin into `dist-uxp/`, for UXP Developer Tools. See
-[UXP.md](UXP.md) for how it works, how to load it and what it can't do yet.
+Since 0.4 the panel ships only as the UXP plugin. The CEP files (`CSXS/`, `jsx/`, `npm run link`)
+are still in the repo and the shared code still runs there, but CEP isn't built, tested or
+installed any more.
 
 ## Trying it without Premiere
 

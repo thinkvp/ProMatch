@@ -73,8 +73,9 @@ that made it.
 
 ## Roadmap
 
-- **UXP.** Move the panel from CEP to Adobe's UXP, which is replacing CEP in Premiere. Under way:
-  [docs/UXP.md](docs/UXP.md).
+- **UXP.** Done in 0.4: the panel is a UXP plugin, as Adobe retires CEP ([docs/UXP.md](docs/UXP.md)).
+  Next: read live what Premiere's UXP API can't give yet (now read from the saved project), as
+  Adobe adds it.
 
 ## Licence
 

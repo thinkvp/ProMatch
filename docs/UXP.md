@@ -1,8 +1,9 @@
 # The UXP build
 
 Adobe is replacing CEP with UXP in Premiere. It stops accepting new CEP submissions in Dec 2027,
-turns CEP off by default in Dec 2028 and removes it in Dec 2029. This branch starts the port. The
-CEP panel stays the shipping version until the UXP build can do everything below.
+turns CEP off by default in Dec 2028 and removes it in Dec 2029. Since 0.4 the UXP plugin is the
+panel ProMatch ships: the installers install it with the effect ([INSTALL.md](INSTALL.md)), and
+the CEP panel isn't built or tested any more.
 
 ## How it's built
 
