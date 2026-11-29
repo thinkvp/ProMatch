@@ -97,6 +97,8 @@ interface Saved {
   name: string
   scaleToFrame: boolean
   media: { name: string; sceneReferred: boolean; overridden: boolean } | null
+  lumetri: number
+  luts: string[]
 }
 
 /**
@@ -377,6 +379,7 @@ async function clipInfo(c: Clip, pos: number, saved?: Saved | null): Promise<Rec
   } catch {
     // No effects to report.
   }
+  const lumetris = comps.filter((x) => x.matchName === 'AE.ADBE Lumetri').length
   let vig: number | null = null
   try {
     vig = await vignette(c.item, comps, await clipTime(c.item, pos))
@@ -392,6 +395,10 @@ async function clipInfo(c: Clip, pos: number, saved?: Saved | null): Promise<Rec
     // as last saved, when the panel found the clip in the project file.
     media: saved?.media ? { name: saved.media.name, sceneReferred: saved.media.sceneReferred, fromProject: true } : null,
     notSaved: saved === null,
+    // Its Lumetris' LUTs, which this API can't read: as last saved, and only
+    // while it has as many Lumetris as then (else one came or went since).
+    lumetri: lumetris,
+    luts: saved && Array.isArray(saved.luts) && saved.lumetri === lumetris ? saved.luts : null,
     vignette: vig,
     colorMode: comps.some((x) => x.matchName === COLOR_MODE_MATCH),
   }

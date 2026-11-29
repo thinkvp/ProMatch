@@ -707,8 +707,9 @@ ${inner}
 
 {
   // Clips from a saved .prproj (UXP build): Scale to Frame Size and media colour, shapes as Premiere 26.3 writes them.
-  const item = (id: number, sub: number, start: number | null, end: number) => `	<VideoClipTrackItem ObjectID="${id}" ClassID="c" Version="8">
+  const item = (id: number, sub: number, start: number | null, end: number, chain?: number) => `	<VideoClipTrackItem ObjectID="${id}" ClassID="c" Version="8">
 		<ClipTrackItem Version="8">
+${chain ? `			<ComponentOwner Version="1"><Components ObjectRef="${chain}"/></ComponentOwner>\n` : ''}
 			<TrackItem Version="4">
 				<Node Version="1"><ID>1</ID></Node>
 ${start === null ? '' : `				<Start>${start}</Start>\n`}				<End>${end}</End>
@@ -729,6 +730,9 @@ ${override ? '		<IsColorSpacOverridden>true</IsColorSpacOverridden>\n' : ''}	</V
 			<ClipItems Version="3"><TrackItems Version="1">${items.map((r, i) => `<TrackItem Index="${i}" ObjectRef="${r}"/>`).join('')}</TrackItems></ClipItems>
 			<TransitionItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="999"/></TrackItems></TransitionItems>
 		</ClipTrack></VideoClipTrack>`
+  const chain = (id: number, comps: number[]) => `	<VideoComponentChain ObjectID="${id}" ClassID="cc" Version="3"><ComponentChain Version="3"><Components Version="1">${comps.map((c, i) => `<Component Index="${i}" ObjectRef="${c}"/>`).join('')}</Components></ComponentChain></VideoComponentChain>`
+  const filter = (id: number, match: string, param: number) => `	<VideoFilterComponent ObjectID="${id}" ClassID="f" Version="9"><Component Version="7"><Params Version="1"><Param Index="0" ObjectRef="${param}"/></Params><DisplayName>x</DisplayName></Component><MatchName>${match}</MatchName></VideoFilterComponent>`
+  const blob = (id: number, text: string) => `	<ArbVideoComponentParam ObjectID="${id}" ClassID="a" Version="3"><ArbComponentParam Version="2"><Name>Blob</Name><StartKeyframeValue Encoding="base64">${Buffer.from(text).toString('base64')}</StartKeyframeValue></ArbComponentParam></ArbVideoComponentParam>`
   // A nested object can carry a top-level object's ID, and come first (Premiere 26.3: a bin StringColumn 120 ahead of VideoTrackGroup 120).
   const xml = `<PremiereData>
 	<Project ObjectID="1" ClassID="p" Version="1"><Node Version="1"><Properties Version="1">
@@ -738,8 +742,16 @@ ${override ? '		<IsColorSpacOverridden>true</IsColorSpacOverridden>\n' : ''}	</V
 	<VideoTrackGroup ObjectID="50" ClassID="g" Version="13"><TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="t-1"/><Track Index="1" ObjectURef="t-2"/></Tracks></TrackGroup></VideoTrackGroup>
 ${track('t-1', [10])}
 ${track('t-2', [11, 12])}
-${item(10, 20, null, 1000)}
-${item(11, 21, 100, 500)}
+${item(10, 20, null, 1000, 70)}
+${item(11, 21, 100, 500, 71)}
+${chain(70, [80, 81])}
+${chain(71, [82])}
+${filter(80, 'AE.ADBE Lumetri', 90)}
+${filter(81, 'AE.ADBE Gaussian Blur 2', 91)}
+${filter(82, 'AE.ADBE Lumetri', 92)}
+${blob(90, '<Lumetri>\n  <LUT>""</LUT>\n  <__Preset>"C:\\Program Files\\Adobe\\Common\\LUTs\\Creative\\1_SGamut3CineSLog3_To_LC-709.cube"</__Preset>\n  <LUT>"C:\\Program Files\\Adobe\\Common\\LUTs\\Creative\\1_SGamut3CineSLog3_To_LC-709.cube"</LUT>\n</Lumetri>')}
+${blob(91, '')}
+${blob(92, '')}
 ${item(12, 22, 600, 900)}
 ${sub(20, 30, 'A001.MXF')}
 ${sub(21, 31, 'C0779.MP4')}
@@ -762,6 +774,8 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
   check('  ...the detected colour space, scene-referred for log', a.media?.name === 'Sony S-Log3/S-Gamut3.Cine' && a.media.sceneReferred && !a.media.overridden, JSON.stringify(a.media))
   check('  ...an override wins over what was detected', b.media?.name === 'Rec. 709' && !b.media.sceneReferred && b.media.overridden, JSON.stringify(b.media))
   check('  ...a nest has no media colour; names lose their entities', c.media === null && c.name === 'Title & logo')
+  check('  ...Lumetri LUTs from its settings (empty and preset entries skipped), other effects not counted', a.lumetri === 1 && a.luts.length === 1 && a.luts[0].endsWith('\\1_SGamut3CineSLog3_To_LC-709.cube'), JSON.stringify([a.lumetri, a.luts]))
+  check('  ...an untouched Lumetri has no LUT; no effects, no Lumetri', b.lumetri === 1 && !b.luts.length && c.lumetri === 0 && !c.luts.length)
   check('  ...found by name too, null for a sequence the file does not have', sequenceClipsFromProject(xml, null, 'Edit')?.length === 3 && sequenceClipsFromProject(xml, 'nope', 'Nope') === null)
   const coded = describeColourSpace('1012,1001,1,Full,YCC,10-bit,Scene-Referred')
   const unknown = describeColourSpace('9,9,1,Full,YCC,10-bit,Scene-Referred')

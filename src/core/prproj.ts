@@ -77,6 +77,10 @@ export interface SavedClip {
   scaleToFrame: boolean
   /** Null for a nested sequence, a graphic or anything else without a video stream. */
   media: SavedMedia | null
+  /** Lumetri Color effects on it. */
+  lumetri: number
+  /** The LUT files those Lumetris use (Basic Correction ▸ Input LUT and Creative ▸ Look), in order. */
+  luts: string[]
 }
 
 /*
@@ -93,7 +97,15 @@ export interface SavedClip {
  *   <VideoStream ObjectID="120"> <OriginalColorSpace>{json}</…> <OverriddenColorSpace>{json}</…>
  *     <IsColorSpacOverridden>true</IsColorSpacOverridden>             (sic, Premiere 26.3)
  *
- * Track item Start is left out when it is 0.
+ * Track item Start is left out when it is 0. Its effects:
+ *
+ *   <VideoClipTrackItem …> <ComponentOwner> <Components ObjectRef="184"/>
+ *   <VideoComponentChain ObjectID="184"> … <Component Index="0" ObjectRef="292"/>   (Motion and Opacity left out while default)
+ *   <VideoFilterComponent ObjectID="292"> … <MatchName>AE.ADBE Lumetri</MatchName> … <Param Index="0" ObjectRef="293"/>
+ *   <ArbVideoComponentParam ObjectID="293"> … <StartKeyframeValue>PEx1bWV0cmk+…   (base64 "<Lumetri>…")
+ *
+ * and in that Lumetri text each LUT as <LUT>"C:\…\x.cube"</LUT> (Input LUT,
+ * then Look; "" when none). An untouched Lumetri has an empty blob.
  */
 export function sequenceClipsFromProject(xml: string, guid: string | null, name: string | null = null): SavedClip[] | null {
   const seq = findSequence(xml, guid, name)
@@ -114,6 +126,9 @@ export function sequenceClipsFromProject(xml: string, guid: string | null, name:
       const clip = objects.body(ref(sub, 'Clip'))
       if (!sub || !clip) continue
       const stream = objects.body(ref(objects.body(uref(objects.body(ref(clip, 'Source')), 'Media')), 'VideoStream'))
+      const lumetris = [...(objects.body(ref(item, 'Components')) ?? '').matchAll(/<Component Index="\d+" ObjectRef="(\d+)"/g)]
+        .map((c) => objects.body(c[1]))
+        .filter((c): c is string => !!c && tagIn(c, 'MatchName') === 'AE.ADBE Lumetri')
       out.push({
         track: Number(t[1]) + 1,
         start: Number(tagIn(span, 'Start') ?? 0),
@@ -121,8 +136,27 @@ export function sequenceClipsFromProject(xml: string, guid: string | null, name:
         name: decodeEntities(tagIn(sub, 'Name') ?? ''),
         scaleToFrame: tagIn(clip, 'ScaleToFramePolicy') === '1',
         media: stream ? mediaColour(stream) : null,
+        lumetri: lumetris.length,
+        luts: lumetris.flatMap((c) => lumetriLuts(c, objects)),
       })
     }
+  }
+  return out
+}
+
+/** The LUT paths a Lumetri component's settings name (see sequenceClipsFromProject). */
+function lumetriLuts(component: string, objects: ObjectIndex): string[] {
+  const out: string[] = []
+  for (const p of component.matchAll(/<Param Index="\d+" ObjectRef="(\d+)"/g)) {
+    const value = /<StartKeyframeValue[^>]*>\s*(PEx1bWV0cmk[^<]*)</.exec(objects.body(p[1]) ?? '')?.[1]
+    if (!value) continue
+    let text: string
+    try {
+      text = new TextDecoder().decode(Uint8Array.from(atob(value.replace(/\s+/g, '')), (ch) => ch.charCodeAt(0)))
+    } catch {
+      continue
+    }
+    for (const m of text.matchAll(/<LUT>"([^"]+)"<\/LUT>/g)) out.push(decodeEntities(m[1]))
   }
   return out
 }

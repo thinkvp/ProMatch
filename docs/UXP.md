@@ -100,6 +100,12 @@ changed since then isn't found or shows its old setting. A capture of a clip tha
 so as the hint, in red, until it's captured again (`notSaved`): without its media colour space the
 "still log" check can't run, and people don't read the Log.
 
+The same reader gives each clip's Lumetri Color LUTs (Input LUT and Creative ▸ Look), from the
+base64 `<Lumetri>` settings in the effect's first parameter: `<LUT>"C:\…\x.cube"</LUT>`, `""` when
+none. The "still log" check counts any effect as a conversion except a Lumetri known to have no
+LUT, so log media with an empty Lumetri on one side and a LUT on the other is caught (CEP only sees
+"has effects"). The LUTs are used only while the clip has as many Lumetris as when last saved.
+
 Object IDs aren't unique in the file: objects nested in a property block have their own, and one
 can come before the top-level object it shares an ID with (a bin `StringColumn` 120 ahead of
 `VideoTrackGroup` 120). The reader takes the least indented.

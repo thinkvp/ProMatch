@@ -40,6 +40,10 @@ export interface CaptureClip {
   multicam: boolean
   /** Its effects in order (display names), without Opacity, Motion and ProMatch. */
   effects?: string[]
+  /** UXP build: how many of those are Lumetri Color. */
+  lumetri?: number
+  /** UXP build: the LUTs those Lumetris use, as last saved; null or absent when not known. */
+  luts?: string[] | null
   /** Lumetri vignette amount when one is switched on, else null. */
   vignette?: number | null
   /** Has a Color Mode Effect (Premiere 27): rendered after ProMatch, opaque to scripting, and possibly empty. */

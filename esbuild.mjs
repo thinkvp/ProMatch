@@ -36,8 +36,9 @@ const options = {
   logLevel: 'info',
   minify: false,
   charset: 'utf8',
-  // The running version, for the update check (src/panel/update.ts).
-  define: { __PROMATCH_VERSION__: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version) },
+  // The running version, for the update check (src/panel/update.ts) and the
+  // Log header. PROMATCH_VERSION: a UXP test build's own (scripts/build-uxp.mjs).
+  define: { __PROMATCH_VERSION__: JSON.stringify(process.env.PROMATCH_VERSION || JSON.parse(readFileSync('package.json', 'utf8')).version) },
 }
 
 if (process.argv.includes('--watch')) {

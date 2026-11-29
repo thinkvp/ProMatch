@@ -9,7 +9,8 @@
  *   panel/                      the CEP panel's runtime files, unchanged: it
  *                               runs inside the plugin's WebView
  *
- * Builds the panel first (esbuild.mjs), so dist/panel.js is current.
+ * Builds the panel first (esbuild.mjs), so dist/panel.js is current and its
+ * version label (Log header) says the same as the manifest.
  * Run: npm run build:uxp   (add --watch to rebuild host.js on change)
  */
 import { execFileSync } from 'node:child_process'
@@ -20,7 +21,7 @@ const OUT = 'dist-uxp'
 const version = process.env.PROMATCH_UXP_VERSION || JSON.parse(readFileSync('package.json', 'utf8')).version
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`UXP versions are x.y.z numbers, not ${version}`)
 
-execFileSync(process.execPath, ['esbuild.mjs'], { stdio: 'inherit' })
+execFileSync(process.execPath, ['esbuild.mjs'], { stdio: 'inherit', env: { ...process.env, PROMATCH_VERSION: version } })
 
 rmSync(OUT, { recursive: true, force: true })
 mkdirSync(`${OUT}/panel/dist`, { recursive: true })

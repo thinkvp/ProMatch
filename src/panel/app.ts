@@ -849,12 +849,20 @@ Captured in ${setupName(colour)} colour management` : ''}`
     const s = this.frames.source?.clip
     const t = this.frames.target?.clip
     if (!s?.effects || !t?.effects || !s.media?.sceneReferred || !t.media?.sceneReferred) return null
-    const [has, bare, bareRole] = s.effects.length && !t.effects.length ? [s, t, 'target'] : !s.effects.length && t.effects.length ? [t, s, 'source'] : [null, null, '']
+    // Any effect counts as a conversion, except a Lumetri known (UXP build:
+    // from the saved project) to have no LUT: an empty one is still log.
+    const converted = (c: NonNullable<typeof s>): boolean => c.effects!.length - (c.luts ? (c.lumetri ?? 0) : 0) > 0 || !!c.luts?.length
+    const [has, bare, bareRole] = converted(s) && !converted(t) ? [s, t, 'target'] : !converted(s) && converted(t) ? [t, s, 'source'] : [null, null, '']
     if (!has || !bare) return null
+    const file = (p: string) => escapeHtml(p.replace(/^.*[\\/]/, ''))
+    const lut = has.luts?.length ? file(has.luts[0]) : null
     return (
-      `<b>The ${bareRole} is still log.</b> ${escapeHtml(has.name)} has ${escapeHtml(has.effects!.join(', '))} on it, ` +
-      `${escapeHtml(bare.name)} has nothing, and both are ${escapeHtml(bare.media!.name)}. Give ${escapeHtml(bare.name)} the same conversion ` +
-      `(${this.premiere >= 27 ? 'the same LUT, or the same colour setup' : 'e.g. the same LUT in Lumetri'}), then capture the ${bareRole} again: ProMatch matches two cameras, it can't do the log conversion as well.`
+      `<b>The ${bareRole} is still log.</b> ` +
+      (lut ? `${escapeHtml(has.name)} has ${has.luts!.map(file).join(', ')} in its Lumetri Color, ` : `${escapeHtml(has.name)} has ${escapeHtml(has.effects!.join(', '))} on it, `) +
+      (bare.effects!.length ? `${escapeHtml(bare.name)}'s Lumetri Color has no LUT (as the project was last saved)` : `${escapeHtml(bare.name)} has nothing`) +
+      `, and both are ${escapeHtml(bare.media!.name)}. Give ${escapeHtml(bare.name)} the same conversion ` +
+      `(${lut ? `${lut} in Lumetri` : this.premiere >= 27 ? 'the same LUT, or the same colour setup' : 'e.g. the same LUT in Lumetri'}), ` +
+      `${bare.luts ? 'save the project, ' : ''}then capture the ${bareRole} again: ProMatch matches two cameras, it can't do the log conversion as well.`
     )
   }
 
