@@ -219,6 +219,16 @@ report while showing the calibration pattern, and that path only retagged and le
 the button (`recapturedFor` now serves both). Also: each recaptured frame repeated the "not in
 the saved project" warning in the Log; no longer.
 
+Third run (27.0, 2026-12-06, panels 0.4.109 and 0.4.110, in a copy of the sequence, not saved):
+frames captured on Wide Gamut (tagged ACEScct, 22 points), ProMatch taken off the target and a
+Lumetri Color added, the copy set to Disable Color Management, playhead at 00:02:00:00. On 0.4.109
+the calibration-path recapture ran, but the target frame came back as the calibration pattern: the
+effect draws the pattern whatever Amount says (`ProMatch_GPU.cpp`), so the capture's "ProMatch
+off" doesn't hide it. 0.4.110 applies the plain match before recapturing (`recapturedFor`'s
+`before`); run again, the note said the frames were captured again, both frames showed the
+picture, tagged Rec. 709, and the playhead was back at 00:02:00:00. Effect Controls listed the
+offline Gloometri filter, Lumetri Color, then ProMatch.
+
 **Where Apply puts the effect.** Seen in the same run: `createAppendComponentAction` puts ProMatch
 at the top of Effect Controls, under Motion, Opacity and Time Remapping, above a Lumetri Color and
 another effect already on the clip, so it renders before them. The CEP panel's QE
@@ -226,8 +236,9 @@ another effect already on the clip, so it renders before them. The CEP panel's Q
 (dumps in the data folder's `spikes`), and a ProMatch just appended is listed last, so the list of
 effects runs the other way round from Effect Controls. 0.4.109 inserts it straight after the
 fixed components (`createInsertComponentAction(comp, leadingFixed(comps))`, which should be the
-bottom of Effect Controls) and appends as before if Premiere lists it anywhere else. Not yet seen
-in Premiere: check Effect Controls after an Apply on a clip with a Lumetri.
+bottom of Effect Controls) and appends as before if Premiere lists it anywhere else. Seen in the
+third run: ProMatch went under the Lumetri Color. A clip matched with 0.4.0 keeps ProMatch where
+it was: drag it below the Lumetri.
 
 **The probe (build 23).** While a file named `live-colour` (empty, no extension) exists in the
 data folder, the effect's GPU filter also writes two lines to `effect.log` for each clip that

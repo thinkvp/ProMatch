@@ -2278,11 +2278,12 @@ Captured in ${setupName(colour)} colour management` : ''}`
        * capture). Capturing them again settles it: Apply starts over with the
        * picture as Premiere shows it now. False when it can't (then `took`).
        */
-      const recapturedFor = async (was: LiveColour, fix: { colour: LiveColour; changed: boolean }): Promise<boolean> => {
+      const recapturedFor = async (was: LiveColour, fix: { colour: LiveColour; changed: boolean }, before?: () => Promise<unknown>): Promise<boolean> => {
         if (!fix.changed || again || !this.canRecapture()) return false
         const now = fix.colour
         const file = was.readError ? "the saved project couldn't be read" : was.live ? `it was ${setupName(was)} when the frames were captured` : now.saved ? `the saved project says ${setupName(now.saved)}` : ''
         log(`Premiere reports ${now.sequence} as ${setupName(now)}${file ? `; ${file}` : ''}. Capturing both frames again where they were, with their points.`, 'warn')
+        if (before) await before()
         if (!(await this.recaptureFrames())) return false
         await this.apply({
           note:
@@ -2376,7 +2377,8 @@ Captured in ${setupName(colour)} colour management` : ''}`
               checked = true
               const fix = await this.liveCorrection(probe.link, since, colour)
               if (fix) {
-                if (await recapturedFor(colour, fix)) return
+                // The clip shows the pattern, whatever Amount says (effect): the plain match first, so the target is captured as it is.
+                if (await recapturedFor(colour, fix, () => host.applyMatch(id, effectText))) return
                 colour = took(colour, fix)
                 if (fix.changed) continue
               }
