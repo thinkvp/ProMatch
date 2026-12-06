@@ -3,7 +3,7 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
-## Unreleased
+## 0.5.0
 
 - **A match no longer comes out scrambled for some LUT names (effect build 22).** The effect read
   the start of its LUT text 96 characters at a time, and when that cut fell inside the last number
