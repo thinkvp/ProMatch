@@ -205,9 +205,29 @@ Rec. 709 from the effect's report, with the capture's Log line saying so (the re
 the same match. A later Apply, after a save and a change back to ACEScct, ended with both frames
 tagged ACEScct, a calibration and the same match ID (from the files; its Log wasn't kept).
 `setPlayerPosition` was called and Premiere reported the playhead there, but both frames were at
-the timecode the playhead was probably already on, so a playhead that really has to move and come
-back is still to see; so is the second place (a target with no ProMatch on it yet, an unsaved
-change, Apply).
+the timecode the playhead was probably already on.
+
+Second run (27.0, 2026-12-06, panel 0.4.105, in a copy of the sequence, not saved): frames at
+00:05:20:21, playhead parked at 00:02:00:00, setup changed from Disable Color Management to Wide
+Gamut (Tone Mapped). Apply applied, got the report (ACEScct), recaptured target and source at
+00:05:20:21 (the labels matched, so all 22 points stayed: the playhead did move) and put the
+playhead back at 00:02:00:00; then calibrated and applied. The first place ran too: frames tagged
+ACEScct, the sequence back on Rec. 709 and already reported, Apply recaptured before applying.
+
+It found one gap, fixed in 0.4.109: when the frames' setup is colour-managed, Apply checks the
+report while showing the calibration pattern, and that path only retagged and left the note with
+the button (`recapturedFor` now serves both). Also: each recaptured frame repeated the "not in
+the saved project" warning in the Log; no longer.
+
+**Where Apply puts the effect.** Seen in the same run: `createAppendComponentAction` puts ProMatch
+at the top of Effect Controls, under Motion, Opacity and Time Remapping, above a Lumetri Color and
+another effect already on the clip, so it renders before them. The CEP panel's QE
+`addVideoEffect` put it at the bottom. Scripting lists Opacity, Motion, then the clip's effects
+(dumps in the data folder's `spikes`), and a ProMatch just appended is listed last, so the list of
+effects runs the other way round from Effect Controls. 0.4.109 inserts it straight after the
+fixed components (`createInsertComponentAction(comp, leadingFixed(comps))`, which should be the
+bottom of Effect Controls) and appends as before if Premiere lists it anywhere else. Not yet seen
+in Premiere: check Effect Controls after an Apply on a clip with a Lumetri.
 
 **The probe (build 23).** While a file named `live-colour` (empty, no extension) exists in the
 data folder, the effect's GPU filter also writes two lines to `effect.log` for each clip that

@@ -194,6 +194,14 @@ async function components(item: any): Promise<ComponentInfo[]> {
   return out
 }
 
+/** How many of the chain's first components are the clip's fixed ones (Opacity, Motion, Time Remapping), which scripting lists before its effects. */
+function leadingFixed(comps: ComponentInfo[]): number {
+  const fixed = ['AE.ADBE Opacity', 'AE.ADBE Motion', 'AE.ADBE Time Remapping']
+  let n = 0
+  while (n < comps.length && fixed.includes(comps[n].matchName)) n++
+  return n
+}
+
 function effectNames(comps: ComponentInfo[]): string[] {
   return comps
     .filter((c) => c.matchName !== 'AE.ADBE Opacity' && c.matchName !== 'AE.ADBE Motion' && c.matchName !== COLOR_MODE_MATCH && !c.matchName.includes(EFFECT_MATCH))
@@ -903,7 +911,38 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
         if (!comps.some((x) => x.matchName.includes(EFFECT_MATCH))) {
           const comp = await ppro.VideoFilterFactory.createComponent(matchName)
           const chain = await (await fresh(c)).getComponentChain()
-          if (!transact(project, 'ProMatch: add the effect', () => [chain.createAppendComponentAction(comp)])) throw new Error('not added')
+          /*
+           * Last in Effect Controls, so it renders after the clip's Lumetri
+           * and other effects, which the target frame was captured through.
+           * Append puts it first instead, under Motion and Opacity (27.0,
+           * seen 2026-12-06): scripting lists the clip's effects the other
+           * way round from Effect Controls, after Opacity and Motion. So it
+           * goes in straight after those; when Premiere puts it anywhere
+           * else, it is appended as before.
+           */
+          const at = leadingFixed(comps)
+          let inserted = false
+          if (at < comps.length && typeof chain.createInsertComponentAction === 'function') {
+            try {
+              inserted = transact(project, 'ProMatch: add the effect', () => [chain.createInsertComponentAction(comp, at)])
+            } catch {
+              inserted = false
+            }
+          }
+          if (inserted) {
+            const now = await components(await fresh(c))
+            if (now.findIndex((x) => x.matchName.includes(EFFECT_MATCH)) !== at) {
+              const wrong = (await (await fresh(c)).getComponentChain()).getComponentAtIndex(now.findIndex((x) => x.matchName.includes(EFFECT_MATCH)))
+              const again = await (await fresh(c)).getComponentChain()
+              transact(project, 'ProMatch: add the effect', () => [again.createRemoveComponentAction(wrong)])
+              inserted = false
+            }
+          }
+          if (!inserted) {
+            const comp2 = await ppro.VideoFilterFactory.createComponent(matchName)
+            const chain2 = await (await fresh(c)).getComponentChain()
+            if (!transact(project, 'ProMatch: add the effect', () => [chain2.createAppendComponentAction(comp2)])) throw new Error('not added')
+          }
           added = true
           comps = await components(await fresh(c))
         }

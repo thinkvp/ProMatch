@@ -879,8 +879,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
       log(`The ${role} was captured in ${setupName(colour)} but the ${role === 'source' ? 'target' : 'source'} in ${setupName(other.colour)}: ${fix}.`, 'warn')
     }
     const raw = this.unconverted()
-    if (!this.restoring && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
-    if (!this.restoring && clip?.notSaved) log(this.notSaved()!.replace(/<[^>]+>/g, ''), 'warn')
+    // (Not again for each frame Apply recaptures: the hint still says it.)
+    if (!this.restoring && !this.recapturing && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
+    if (!this.restoring && !this.recapturing && clip?.notSaved) log(this.notSaved()!.replace(/<[^>]+>/g, ''), 'warn')
     if (!this.restoring && clip?.vignette) log(`The ${role} has a Lumetri vignette (amount ${clip.vignette.toFixed(2)}): see the hint.`, 'warn')
     if (!this.restoring && role === 'target' && clip?.colorMode) {
       const note = this.colourModeNote(clip)
@@ -2270,6 +2271,34 @@ Captured in ${setupName(colour)} colour management` : ''}`
        */
       let liveNote: string | null = null
       let checked = (build ?? 0) < 24
+      /*
+       * When the report corrects the setup, the frames may show the picture
+       * as it was under another one (certainly, when they were tagged from an
+       * earlier report; when from the file, nobody knows which it had at
+       * capture). Capturing them again settles it: Apply starts over with the
+       * picture as Premiere shows it now. False when it can't (then `took`).
+       */
+      const recapturedFor = async (was: LiveColour, fix: { colour: LiveColour; changed: boolean }): Promise<boolean> => {
+        if (!fix.changed || again || !this.canRecapture()) return false
+        const now = fix.colour
+        const file = was.readError ? "the saved project couldn't be read" : was.live ? `it was ${setupName(was)} when the frames were captured` : now.saved ? `the saved project says ${setupName(now.saved)}` : ''
+        log(`Premiere reports ${now.sequence} as ${setupName(now)}${file ? `; ${file}` : ''}. Capturing both frames again where they were, with their points.`, 'warn')
+        if (!(await this.recaptureFrames())) return false
+        await this.apply({
+          note:
+            `Premiere reports sequence ${escapeHtml(now.sequence)} as <b>${escapeHtml(setupName(now))}</b>` +
+            (was.readError
+              ? `, and the saved project couldn't be read (${escapeHtml(was.readError)})`
+              : was.live
+                ? `; it was <b>${escapeHtml(setupName(was))}</b> when the frames were captured`
+                : now.saved
+                  ? `, but the saved project says <b>${escapeHtml(setupName(now.saved))}</b>: it hasn't been saved since that changed`
+                  : '') +
+            '. ProMatch captured both frames again where they were, kept the points, and applied the match made from those.' +
+            (was.live ? '' : ' Save the project so ProMatch can read the rest of its colour settings as they are.'),
+        })
+        return true
+      }
       const took = (was: LiveColour, fix: { colour: LiveColour; changed: boolean }): LiveColour => {
         const now = fix.colour
         if (!fix.changed) {
@@ -2347,6 +2376,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
               checked = true
               const fix = await this.liveCorrection(probe.link, since, colour)
               if (fix) {
+                if (await recapturedFor(colour, fix)) return
                 colour = took(colour, fix)
                 if (fix.changed) continue
               }
@@ -2401,32 +2431,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
           checked = true
           const fix = await this.liveCorrection(r.link, since, colour)
           if (fix) {
-            /*
-             * The frames may show the picture as it was under another setup
-             * (certainly, when they were tagged from an earlier report; when
-             * from the file, nobody knows which it had at capture). Capturing
-             * them again settles it: the match is made from the picture as
-             * Premiere shows it now.
-             */
-            if (fix.changed && !again && this.canRecapture()) {
-              const now = fix.colour
-              const file = colour.readError ? "the saved project couldn't be read" : colour.live ? `it was ${setupName(colour)} when the frames were captured` : now.saved ? `the saved project says ${setupName(now.saved)}` : ''
-              log(`Premiere reports ${now.sequence} as ${setupName(now)}${file ? `; ${file}` : ''}. Capturing both frames again where they were, with their points.`, 'warn')
-              if (await this.recaptureFrames())
-                return await this.apply({
-                  note:
-                    `Premiere reports sequence ${escapeHtml(now.sequence)} as <b>${escapeHtml(setupName(now))}</b>` +
-                    (colour.readError
-                      ? `, and the saved project couldn't be read (${escapeHtml(colour.readError)})`
-                      : colour.live
-                        ? `; it was <b>${escapeHtml(setupName(colour))}</b> when the frames were captured`
-                        : now.saved
-                          ? `, but the saved project says <b>${escapeHtml(setupName(now.saved))}</b>: it hasn't been saved since that changed`
-                          : '') +
-                    '. ProMatch captured both frames again where they were, kept the points, and applied the match made from those.' +
-                    (colour.live ? '' : ' Save the project so ProMatch can read the rest of its colour settings as they are.'),
-                })
-            }
+            if (await recapturedFor(colour, fix)) return
             colour = took(colour, fix)
             if (fix.changed) continue
           }
@@ -2459,9 +2464,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
         warnings.push(`The LUT could not be stored in the effect on ${loose.map((c) => escapeHtml(c.name)).join(', ')}, so it is not matched. Is the ProMatch effect up to date (build 7)?`)
       }
       // The target was captured with the effects it had then, so ProMatch must
-      // come after exactly those. Scripting can't read the real order (it
-      // lists ProMatch before a Lumetri that Effect Controls shows above it),
-      // but a ProMatch just added is always last: effects added to the clip
+      // come after exactly those. Scripting lists the clip's effects the other
+      // way round from Effect Controls, but a ProMatch just added goes under
+      // all of them (premiere.ts, leadingFixed): effects added to the clip
       // since the capture then sit under the match.
       const captured = this.frames.target?.clip
       if (captured?.effects) {

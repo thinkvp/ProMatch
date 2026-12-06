@@ -50,6 +50,11 @@ the update check compares it with the version the panel was built with.
   needs frames captured with this version; when it can't (a frame opened from a file, a clip
   that has moved), the message is as before, with a **Recapture both and apply** button to try
   again.
+- **Apply puts ProMatch under the clip's other effects again (UXP).** Added to a clip that
+  already had a Lumetri or other effect, ProMatch went to the top of Effect Controls, so it
+  rendered before them, though the target frame was captured through them: with a conversion LUT
+  in that Lumetri, the match landed on the log picture. The CEP panel added it at the bottom. Clips
+  matched with 0.4.0 keep their order: drag ProMatch below the Lumetri in Effect Controls.
 - **A Lumetri's LUT is found when Premiere stored it once for several clips.** Clips cut from
   one graded clip share their Lumetri settings, and Premiere writes them into the project once.
   The panel read the others as a Lumetri with no LUT (in one real project, 71 of 73 in a
