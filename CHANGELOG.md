@@ -3,6 +3,65 @@
 Versions follow `major.minor.patch`. The release tag is `v` + the version (for example `v0.2.0`);
 the update check compares it with the version the panel was built with.
 
+## Unreleased
+
+- **A match no longer comes out scrambled for some LUT names (effect build 22).** The effect read
+  the start of its LUT text 96 characters at a time, and when that cut fell inside the last number
+  before the data, the rest of the number was taken as data: wild colours on the clip, while the
+  panel's preview was right. It happened for names of about 57 to 65 characters once spaces and
+  accented letters are counted as the text stores them (three to six characters each), so a clip
+  called `2026-11-30 Smith Interview CamB 001.mp4` was enough. Clips already matched this way
+  show the right picture with the new effect; there is nothing to apply again.
+- **A match from another computer can't show another project's LUT.** Link numbers are drawn on
+  each computer, so a project made elsewhere could bring a number this computer already used for
+  another match, and its clip showed that one. The panel now compares the files, puts the open
+  project's in place and says so in the Log.
+- **A saved project that can't be read is said to be that.** It used to be reported as a sequence
+  that isn't saved yet, with Rec. 709 assumed. Apply now warns in its result (and stops when the
+  frames were captured under another colour setup it can no longer check), a large project gets
+  five minutes to cross to the panel instead of one, and what is read from the file is kept until
+  the file changes instead of being worked out again on every capture.
+- **The effect's log stays small.** `effect.log` restarts past 1 MB (the previous one is kept as
+  `effect.old.log`), and dragging Amount, or two matched clips taking turns, no longer writes a
+  line per frame.
+- **Change LUT refuses a LUT of more than 129 points a side** instead of storing one the effect
+  can't then read, and **Edit LUT** works for LUT names of any length.
+- **Effect:** numbers in LUT text and `.cube` files are read the same under any system locale;
+  GPU kernels are kept per framework and context, not per device number alone (a renderer changed
+  in Project Settings mid-session); the Windows build no longer uses fast floating-point maths,
+  which may drop the checks for invalid pixel values; the effect's two version numbers agree
+  again (build 21's didn't).
+- **Apply checks the sequence's colour setup with Premiere itself (effect build 24).** The panel
+  reads the working colour space and tone mapping from the saved project, so a change that wasn't
+  saved, or a project it couldn't read, meant a match applied for the wrong setup (an ACEScct
+  sequence treated as Rec. 709). The effect now reports both as Premiere has them, and Apply
+  compares as soon as the effect is on the clip: when they differ it applies for what Premiere
+  reports and says so. Capturing a clip that already has ProMatch on it does the same. It needs
+  GPU rendering, and the project still has to be saved for the rest (a clip's colour space, its
+  LUTs, Scale to Frame Size).
+- **Capturing the same frame again keeps its points.** A capture of the same clip at the same
+  timecode, framed the same way, used to clear every point like any new frame. Now the points
+  stay where they are and the match is still the same match, so Apply updates the clips that use
+  it.
+- **Apply recaptures the frames itself when the colour setup changed.** When the frames were
+  captured under another colour setup than the sequence has now, Apply used to stop and ask for
+  both to be captured again. It now does that: the playhead goes to each frame and comes back,
+  the points stay, and the match made from the new frames is applied, with a note saying so. It
+  needs frames captured with this version; when it can't (a frame opened from a file, a clip
+  that has moved), the message is as before, with a **Recapture both and apply** button to try
+  again.
+- **A Lumetri's LUT is found when Premiere stored it once for several clips.** Clips cut from
+  one graded clip share their Lumetri settings, and Premiere writes them into the project once.
+  The panel read the others as a Lumetri with no LUT (in one real project, 71 of 73 in a
+  sequence), which could bring a wrong "still log" warning when one camera's Lumetri was read
+  and the other's wasn't.
+- **A Color Mode colour wheel counts as a colour change (Premiere 27).** A Color And Contrast
+  operation with only a Balance wheel moved was taken as doing nothing, so Apply didn't measure
+  through it and the match landed under the tint.
+- **For testing:** while a file named `live-colour` exists in ProMatch's data folder, the effect
+  also writes everything Premiere reports about the sequence's and the clip's colour to
+  `effect.log` (docs/UXP.md, "Live colour from the effect").
+
 ## 0.4.0
 
 **The panel is now a UXP plugin.** Adobe is retiring CEP, the technology ProMatch's panel was

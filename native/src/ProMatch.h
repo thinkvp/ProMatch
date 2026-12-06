@@ -9,9 +9,10 @@
 #define PM_MAJOR 1
 #define PM_MINOR 0
 #define PM_BUG   0
-#define PM_BUILD 21
-// PF_VERSION(1, 0, 0, PF_Stage_DEVELOP, PM_BUILD); must equal AE_Effect_Version in the PiPL.
-#define PM_VERSION_PACKED 524308
+#define PM_BUILD 24
+// PF_VERSION(1, 0, 0, PF_Stage_DEVELOP, PM_BUILD) = 524288 + PM_BUILD; the PiPL takes it as
+// AE_Effect_Version, and ProMatch.cpp refuses to compile when the two are out of step.
+#define PM_VERSION_PACKED 524312
 
 // Parameter indices (0 is the input layer). The GPU filter reads them too.
 // Build 7 dropped the visible Match ID (index 1 before): the ID now travels

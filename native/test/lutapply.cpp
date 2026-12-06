@@ -5,6 +5,7 @@
 // Driven by scripts/native-check.ts, which compares against src/core/lut.ts.
 #include <algorithm>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -72,11 +73,33 @@ static int checkEmbedded(const char* cubePath, const char* textPath) {
                 !pm::parseEmbeddedText("PMLUTP 17 53 93 500000 0 400000 1000000", bad);
     const char junk[] = "<Lumetri>not ours</Lumetri>";
     const bool junkOk = !pm::embeddedLut(junk, sizeof(junk) - 1);
+    // Under a decimal-comma locale (a host may set one) the texts must read
+    // and write as they do without: "none" when this computer has no such locale.
+    const char* commaLocale = "none";
+    {
+        const char* was = std::setlocale(LC_NUMERIC, nullptr);
+        const std::string keep = was ? was : "C";
+        bool set = false;
+        for (const char* name : {"de-DE", "de_DE.UTF-8", "de_DE", "fr_FR.UTF-8"}) {
+            if (std::setlocale(LC_NUMERIC, name)) {
+                set = true;
+                break;
+            }
+        }
+        if (set) {
+            pm::Lut3D text2, cube2;
+            const bool same = pm::parseEmbeddedText(slurp(textPath), text2) && text2.data == lut->data &&
+                              pm::parseCube(slurp(cubePath), cube2) && cube2.data == cube.data &&
+                              pm::toEmbeddedText(cube, 0, lut->name) == mine;
+            commaLocale = same ? "ok" : "FAILED";
+            std::setlocale(LC_NUMERIC, keep.c_str());
+        }
+    }
     std::printf("{\"size\":%d,\"id\":%ld,\"name\":\"%s\",\"paramBytes\":%zu,\"maxDiff255\":%.5f,\"reencodedDiff255\":%.5f,"
-                "\"emptyIsNone\":%s,\"pattern\":%s,\"foreignRejected\":%s}\n",
+                "\"emptyIsNone\":%s,\"pattern\":%s,\"foreignRejected\":%s,\"commaLocale\":\"%s\"}\n",
                 lut->size, lut->id, lut->name.c_str(), param.size(), maxDiff * 255, reDiff * 255, noneOk ? "true" : "false",
-                patternOk ? "true" : "false", junkOk ? "true" : "false");
-    return noneOk && patternOk && junkOk && maxDiff * 255 < 0.01 && reDiff * 255 < 0.01 ? 0 : 1;
+                patternOk ? "true" : "false", junkOk ? "true" : "false", commaLocale);
+    return noneOk && patternOk && junkOk && maxDiff * 255 < 0.01 && reDiff * 255 < 0.01 && std::strcmp(commaLocale, "FAILED") != 0 ? 0 : 1;
 }
 
 // lutapply --shaper [panel-text]: the shaped domain (build 21): pattern

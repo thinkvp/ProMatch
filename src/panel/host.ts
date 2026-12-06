@@ -70,6 +70,10 @@ export interface CaptureClip {
   pattern?: boolean
   /** ProMatch effects set to 0% for the capture. */
   bypassed?: number
+  /** UXP build: the Link number of its ProMatch effect, when it has one (the effect reports under it: core/live.ts). */
+  link?: number
+  /** UXP build: where in the sequence the frame was captured (ticks), to capture it again there (CaptureWhere). */
+  at?: number
   /** ProMatch effects left on because their Amount is keyframed: the capture includes their match. */
   keyedMatch?: number
   /**
@@ -213,10 +217,22 @@ async function savedClips(): Promise<SavedClip[]> {
   }
 }
 
-/** The frame at the playhead: the camera's clip alone, without ProMatch (PM_captureFrame). */
-export async function captureFrame(path: string): Promise<CaptureInfo> {
+/** A frame captured before: its place in the sequence (ticks), its clip, and the sequence's name when known. */
+export interface CaptureWhere {
+  at: number
+  track: number
+  name: string
+  sequence?: string
+}
+
+/**
+ * The frame at the playhead: the camera's clip alone, without ProMatch
+ * (PM_captureFrame). With `where` (UXP build), that frame again instead: the
+ * playhead goes there for the capture and comes back.
+ */
+export async function captureFrame(path: string, where?: CaptureWhere): Promise<CaptureInfo> {
   const saved = await savedClips()
-  const info = await call<CaptureInfo>('PM_captureFrame', { path, raw: true, saved: platform === 'uxp' ? saved : undefined })
+  const info = await call<CaptureInfo>('PM_captureFrame', { path, raw: true, saved: platform === 'uxp' ? saved : undefined, ...(where ?? {}) })
   if (info.clip) fromProject(info.clip, saved)
   return info
 }
@@ -287,18 +303,25 @@ export interface SequenceColour extends ColourSetup {
 /**
  * The active sequence's colour setup. The UXP build's API only has linear
  * compositing, so the rest comes from the saved .prproj (files.ts
- * projectSequenceColour): `fromProject` says so, `stale` that the sequence
- * isn't in the file yet (Rec. 709 assumed).
+ * projectSequenceColour): `fromProject` says so, `stale` that it couldn't be
+ * had from the file (Rec. 709 assumed): the sequence isn't in it yet, or,
+ * with `readError`, the file couldn't be read.
  */
-export async function sequenceColour(): Promise<SequenceColour & { fromProject?: boolean; stale?: boolean }> {
+export async function sequenceColour(): Promise<SequenceColour & { fromProject?: boolean; stale?: boolean; readError?: string }> {
   const live = await call<SequenceColour & { guid?: string | null }>('PM_sequenceColour')
   const path = (await projectInfo().catch(() => ({ path: '' }))).path
   // Premiere 27: the sequence's own Color Mode Effect, as last saved (both builds).
   const colorMode = path ? await files.projectSequenceColorMode(path, live.guid ?? null, live.sequence).catch(() => null) : null
   const logColourManagement = path ? await files.projectLogColourManagement(path, live.guid ?? null, live.sequence).catch(() => null) : null
   if (platform !== 'uxp') return { ...live, colorMode, logColourManagement }
-  const saved = path ? await files.projectSequenceColour(path, live.guid ?? null, live.sequence).catch(() => null) : null
-  if (!saved) return { ...live, stale: true }
+  let readError: string | undefined
+  const saved = path
+    ? await files.projectSequenceColour(path, live.guid ?? null, live.sequence).catch((e) => {
+        readError = (e as Error)?.message || String(e)
+        return null
+      })
+    : null
+  if (!saved) return { ...live, stale: true, readError }
   return { ...saved, sequence: live.sequence, linearComposite: live.linearComposite, fromProject: true, colorMode, logColourManagement }
 }
 /** Premiere's Display Color Management preference as it is now; null when it can't be read. */
@@ -308,6 +331,10 @@ export const clipGeometry = async (id: number) => call<ClipGeometry>('PM_clipGeo
 
 /** UXP build: every link the project's clips use (PM_linksInUse), for pruning old link files. */
 export const linksInUse = () => call<number[]>('PM_linksInUse')
+/** UXP build: the files under these link numbers were replaced, so the plugin reads their match IDs again. */
+export const linksReplaced = async (links: number[]): Promise<void> => {
+  if (platform === 'uxp') await call<null>('PM_linksReplaced', { links })
+}
 
 /** Reselect the selected clips so Effect Controls redraws (the effect's LUT name). */
 export const refreshEffectControls = () => call<number>('PM_refreshEffectControls')

@@ -143,6 +143,9 @@ std::shared_ptr<const Lut3D> linkedLut(long link, std::string* error = nullptr);
 // that carries the text in its sequence data and opens on a computer without
 // the file. False if it couldn't.
 bool writeLinkedText(long link, const std::string& text);
+// Write <data>/<folder>/<name> (the folder is made), through a temporary file
+// renamed into place. False if it couldn't.
+bool writeDataText(const std::wstring& folder, const std::wstring& name, const std::string& text);
 
 // Paths are wide strings: UTF-16 on Windows, UTF-32 on macOS (wchar_t is
 // 32-bit there). These convert to and from UTF-8, and open such a path.
@@ -161,7 +164,14 @@ std::wstring dataPath(const std::wstring& rel);
 // Documents/ProMatch LUTs. Empty if neither is known.
 std::wstring lutFolder();
 
-// Append one line to <data>/effect.log (diagnostics; thread-safe).
+// Append one line to <data>/effect.log (diagnostics; thread-safe). Past 1 MB
+// the file is kept as effect.old.log and a new one starts with the header
+// line (setLogHeader: the effect's "GlobalSetup build <n>", which the panel
+// looks for to know the running build).
 void logLine(const char* fmt, ...);
+void setLogHeader(const std::string& line);
+// True the first time `key` is seen among the last 32: for logging a render
+// setup once instead of on every frame, also while two clips take turns.
+bool firstSight(const std::string& key);
 
 }  // namespace pm

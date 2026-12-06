@@ -29,6 +29,75 @@ static bool startsWith(const char* s, const char* prefix) {
     return std::strncmp(s, prefix, std::strlen(prefix)) == 0;
 }
 
+// Numbers are read without the C library (strtof, sscanf's %f): those follow
+// the process's locale, and under one with a decimal comma they stop at the
+// point. Plain decimals only (sign, digits, point, exponent), as .cube files
+// and the panel's text have them. Each reader moves `p` past what it read
+// and leaves it alone when there is nothing to read.
+static bool isBlank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+static void skipBlank(const char*& p, const char* end) {
+    while (p < end && isBlank(*p)) p++;
+}
+
+static bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+static bool readFloat(const char*& p, const char* end, float& out) {
+    const char* s = p;
+    bool neg = false;
+    if (s < end && (*s == '+' || *s == '-')) neg = *s++ == '-';
+    double mant = 0;
+    int digits = 0, scale = 0;
+    for (; s < end && isDigit(*s); s++, digits++) mant = mant * 10 + (*s - '0');
+    if (s < end && *s == '.')
+        for (s++; s < end && isDigit(*s); s++, digits++, scale--) mant = mant * 10 + (*s - '0');
+    if (!digits) return false;
+    if (s < end && (*s == 'e' || *s == 'E')) {
+        const char* e = s + 1;
+        bool eneg = false;
+        if (e < end && (*e == '+' || *e == '-')) eneg = *e++ == '-';
+        if (e < end && isDigit(*e)) {
+            int ex = 0;
+            for (; e < end && isDigit(*e); e++)
+                if (ex < 10000) ex = ex * 10 + (*e - '0');
+            scale += eneg ? -ex : ex;
+            s = e;
+        }
+    }
+    // Powers of ten up to 10^22 are exact doubles, so dividing by one rounds once.
+    static const double kPow10[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const int a = scale < 0 ? -scale : scale;
+    const double pw = a <= 22 ? kPow10[a] : std::pow(10.0, double(a));
+    const double v = scale < 0 ? mant / pw : mant * pw;
+    out = float(neg ? -v : v);
+    p = s;
+    return true;
+}
+
+static bool readInt(const char*& p, const char* end, long& out) {
+    const char* s = p;
+    bool neg = false;
+    if (s < end && (*s == '+' || *s == '-')) neg = *s++ == '-';
+    if (s >= end || !isDigit(*s)) return false;
+    long v = 0;
+    for (; s < end && isDigit(*s); s++)
+        if (v < 100000000) v = v * 10 + (*s - '0');
+    out = neg ? -v : v;
+    p = s;
+    return true;
+}
+
+// Up to the next blank; false if there is nothing, or more than `max` characters.
+static bool readWord(const char*& p, const char* end, std::string& out, size_t max) {
+    const char* s = p;
+    while (s < end && !isBlank(*s)) s++;
+    if (s == p || size_t(s - p) > max) return false;
+    out.assign(p, s);
+    p = s;
+    return true;
+}
+
 bool parseCube(const std::string& text, Lut3D& out, std::string* error) {
     auto fail = [&](const char* msg) {
         if (error) *error = msg;
@@ -50,20 +119,22 @@ bool parseCube(const std::string& text, Lut3D& out, std::string* error) {
                 values.reserve(size_t(out.size) * out.size * out.size * 3);
             } else if (startsWith(s, "DOMAIN_MIN") || startsWith(s, "DOMAIN_MAX")) {
                 float* d = s[7] == 'M' && s[8] == 'I' ? out.domainMin : out.domainMax;
-                char* q = const_cast<char*>(s + 10);
-                for (int c = 0; c < 3; c++) d[c] = std::strtof(q, &q);
+                const char* q = s + 10;
+                for (int c = 0; c < 3; c++) {
+                    skipBlank(q, eol);
+                    if (!readFloat(q, eol, d[c])) return fail("bad DOMAIN_MIN/MAX");
+                }
             } else if (startsWith(s, "LUT_1D_SIZE")) {
                 return fail("1D LUTs are not supported");
             } else if ((*s >= 'A' && *s <= 'Z') || *s == '_') {
                 // TITLE, LUT_3D_INPUT_RANGE and other keywords: ignored.
             } else {
-                char* q = const_cast<char*>(s);
+                const char* q = s;
                 for (int c = 0; c < 3; c++) {
-                    char* next = nullptr;
-                    float v = std::strtof(q, &next);
-                    if (next == q) return fail("malformed data line");
+                    float v = 0;
+                    skipBlank(q, eol);
+                    if (!readFloat(q, eol, v)) return fail("malformed data line");
                     values.push_back(v);
-                    q = next;
                 }
             }
         }
@@ -387,7 +458,6 @@ bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) 
     };
     out = Lut3D();
     if (text.compare(0, 6, "PMLUT0") == 0) return true;
-    const std::string head = text.substr(0, 96);
     if (text.compare(0, 6, "PMLUTP") == 0) {
         int n = 0, cols = 0, rows = 0, end = 0;
         long r[4] = {};
@@ -413,30 +483,45 @@ bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) 
         if (end > 0 && readShaped(line.c_str() + end, out) < 0) return fail("bad calibration pattern levels");
         return true;
     }
-    int size = 0;
+    // "PMLUT3 <id> <name> <size> <lo> <hi>", "PMLUT2 <id> <size> <lo> <hi>" or
+    // "PMLUT1 <size> <lo> <hi>", then the data. The fields are read one by one
+    // from the text itself, however long the name. Builds before 22 ran sscanf
+    // over its first 96 characters: when that cut fell inside <hi>, the
+    // shortened number was taken and the rest of its digits decoded as data,
+    // a scrambled LUT (names of 57 to 65 encoded characters, give or take the
+    // ID's length).
+    const char kind = text.size() > 6 && text.compare(0, 5, "PMLUT") == 0 ? text[5] : 0;
+    if (kind != '1' && kind != '2' && kind != '3')
+        return fail("not a ProMatch LUT (expected PMLUT3 <id> <name> <size> <lo> <hi> <data>)");
+    const char* p = text.c_str() + 6;
+    const char* const end = text.c_str() + text.size();
+    // Each field follows at least one blank.
+    auto gap = [&] {
+        const char* was = p;
+        skipBlank(p, end);
+        return p > was;
+    };
+    long id = 0, side = 0;
     float lo = 0, hi = 0;
-    long id = 0;
-    int consumed = 0;
-    if (text.compare(0, 6, "PMLUT3") == 0) {
-        char name[400] = {};
-        if (std::sscanf(head.c_str(), "PMLUT3 %ld %399s %d %f %f %n", &id, name, &size, &lo, &hi, &consumed) != 5 || consumed <= 0) {
-            // The name can be long: parse from the full header line.
-            const std::string line = text.substr(0, std::min<size_t>(text.size(), 1200));
-            if (std::sscanf(line.c_str(), "PMLUT3 %ld %399s %d %f %f %n", &id, name, &size, &lo, &hi, &consumed) != 5 || consumed <= 0)
-                return fail("not a ProMatch LUT (expected PMLUT3 <id> <name> <size> <lo> <hi> <data>)");
-        }
+    std::string name;
+    bool ok = kind == '1' || (gap() && readInt(p, end, id));
+    if (ok && kind == '3') ok = gap() && readWord(p, end, name, 4096);
+    ok = ok && gap() && readInt(p, end, side) && gap() && readFloat(p, end, lo) && gap() && readFloat(p, end, hi);
+    if (!ok) {
+        return fail(kind == '3' ? "not a ProMatch LUT (expected PMLUT3 <id> <name> <size> <lo> <hi> <data>)"
+                                : "not a ProMatch LUT (expected PMLUT2 <id> <size> <lo> <hi> <data>)");
+    }
+    skipBlank(p, end);
+    size_t consumed = size_t(p - text.c_str());
+    if (kind == '3') {
         out.name = percentDecode(name);
         const int shaped = readShaped(text.c_str() + consumed, out);
         if (shaped < 0) return fail("bad LUT domain");
-        consumed += shaped;
-    } else if (text.compare(0, 6, "PMLUT2") == 0) {
-        if (std::sscanf(head.c_str(), "PMLUT2 %ld %d %f %f %n", &id, &size, &lo, &hi, &consumed) != 4 || consumed <= 0)
-            return fail("not a ProMatch LUT (expected PMLUT2 <id> <size> <lo> <hi> <data>)");
-    } else if (std::sscanf(head.c_str(), "PMLUT1 %d %f %f %n", &size, &lo, &hi, &consumed) != 3 || consumed <= 0) {
-        return fail("not a ProMatch LUT (expected PMLUT2 <id> <size> <lo> <hi> <data>)");
+        consumed += size_t(shaped);
     }
     out.id = id;
-    if (size < 2 || size > 129) return fail("LUT size out of range");
+    if (side < 2 || side > 129) return fail("LUT size out of range");
+    const int size = int(side);
     const size_t values = size_t(size) * size * size * 3;
     int dec[256];
     for (int i = 0; i < 256; i++) dec[i] = -1;
@@ -448,7 +533,7 @@ bool parseEmbeddedText(const std::string& text, Lut3D& out, std::string* error) 
     size_t v = 0;
     uint32_t acc = 0, word = 0;
     int bits = 0, half = 0;
-    for (size_t i = size_t(consumed); i < text.size() && v < values; i++) {
+    for (size_t i = consumed; i < text.size() && v < values; i++) {
         const int d = dec[(uint8_t)text[i]];
         if (d < 0) {
             if (text[i] == '=') break;
@@ -500,6 +585,9 @@ std::string toEmbeddedText(const Lut3D& lut, long id, const std::string& name) {
     }
     char head[96];
     std::snprintf(head, sizeof(head), " %d %.9g %.9g", lut.size, double(lo), double(hi));
+    // A decimal-comma locale writes "0,5": the text always has points.
+    for (char* c = head; *c; c++)
+        if (*c == ',') *c = '.';
     return "PMLUT3 " + std::to_string(id) + " " + percentEncode(name) + head + shapedText(lut) + " " + b64;
 }
 
@@ -672,20 +760,19 @@ std::string linkedText(long link) {
     return text;
 }
 
-bool writeLinkedText(long link, const std::string& text) {
-    if (link <= 0 || text.empty()) return false;
-    const std::wstring dir = dataPath(L"links");
+bool writeDataText(const std::wstring& folder, const std::wstring& name, const std::string& text) {
+    const std::wstring dir = dataPath(folder);
 #ifdef _WIN32
     CreateDirectoryW(dataPath(L"").substr(0, dataPath(L"").size() - 1).c_str(), nullptr);
     CreateDirectoryW(dir.c_str(), nullptr);
-    const std::wstring path = dir + L"\\" + std::to_wstring(link) + L".pmlut";
-    const std::wstring tmp = path + L".tmp";
+    const std::wstring path = dir + L"\\" + name;
 #else
     mkdir(toUtf8(dataPath(L"")).c_str(), 0755);
     mkdir(toUtf8(dir).c_str(), 0755);
-    const std::wstring path = dir + L"/" + std::to_wstring(link) + L".pmlut";
-    const std::wstring tmp = path + L".tmp";
+    const std::wstring path = dir + L"/" + name;
 #endif
+    // Written beside it, then renamed: a reader never sees half a file.
+    const std::wstring tmp = path + L".tmp";
     FILE* f = openFile(tmp, "wb");
     if (!f) return false;
     const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
@@ -696,6 +783,11 @@ bool writeLinkedText(long link, const std::string& text) {
 #else
     return std::rename(toUtf8(tmp).c_str(), toUtf8(path).c_str()) == 0;
 #endif
+}
+
+bool writeLinkedText(long link, const std::string& text) {
+    if (link <= 0 || text.empty()) return false;
+    return writeDataText(L"links", std::to_wstring(link) + L".pmlut", text);
 }
 
 std::shared_ptr<const Lut3D> linkedLut(long link, std::string* error) {
@@ -762,26 +854,61 @@ std::wstring lutFolder() {
 #endif
 }
 
+static std::mutex gLogMu;
+static std::string gLogHeader;
+
+void setLogHeader(const std::string& line) {
+    std::lock_guard<std::mutex> lock(gLogMu);
+    gLogHeader = line;
+}
+
+// Past this size the log starts again, the old one kept as effect.old.log.
+static const uint64_t kLogMax = 1 << 20;
+
 void logLine(const char* fmt, ...) {
-    static std::mutex mu;
     char msg[1024];
     va_list ap;
     va_start(ap, fmt);
     std::vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    std::lock_guard<std::mutex> lock(gLogMu);
+    // Under the lock: localtime's result is shared between threads on macOS.
     std::time_t now = std::time(nullptr);
     char stamp[32];
     std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
-    std::lock_guard<std::mutex> lock(mu);
-    FILE* f = openFile(dataPath(L"effect.log"), "a");
+    const std::wstring path = dataPath(L"effect.log");
+    uint64_t size = 0, time = 0;
+    bool restarted = false;
+    if (fileStamp(path, size, time) && size > kLogMax) {
+        const std::wstring old = dataPath(L"effect.old.log");
+#ifdef _WIN32
+        restarted = MoveFileExW(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+        restarted = std::rename(toUtf8(path).c_str(), toUtf8(old).c_str()) == 0;
+#endif
+    }
+    FILE* f = openFile(path, "a");
     if (!f) {
         // The panel creates the folder; the effect may load before it ever ran.
         makeDataDir();
-        f = openFile(dataPath(L"effect.log"), "a");
+        f = openFile(path, "a");
     }
     if (!f) return;
+    // The panel finds the running build in this file: say it again in a new one.
+    if (restarted && !gLogHeader.empty()) std::fprintf(f, "%s  %s (log restarted)\n", stamp, gLogHeader.c_str());
     std::fprintf(f, "%s  %s\n", stamp, msg);
     std::fclose(f);
+}
+
+bool firstSight(const std::string& key) {
+    static std::mutex mu;
+    static std::vector<std::string> recent;  // newest last
+    std::lock_guard<std::mutex> lock(mu);
+    for (const std::string& k : recent)
+        if (k == key) return false;
+    recent.push_back(key);
+    if (recent.size() > 32) recent.erase(recent.begin());
+    return true;
 }
 
 }  // namespace pm

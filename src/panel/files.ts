@@ -131,7 +131,8 @@ function uxpBackend(): Backend | null {
     stat: (p) => fs<Stat | null>('stat', [p]),
     readText: (p) => fs<string>('readText', [p]),
     writeText: (p, text) => fs<void>('writeText', [p, text]),
-    readBase64: (p) => fs<string>('readBase64', [p]),
+    // A project file can be large, and it all crosses the bridge: five minutes, not the usual one.
+    readBase64: (p) => fs<string>('readBase64', [p], 300000),
     writeBase64: (p, b64) => fs<void>('writeBase64', [p, b64]),
     listDir: (dir) => fs<string[]>('listDir', [dir]),
     mkdirp: (dir) => fs<void>('mkdirp', [dir]),
@@ -241,6 +242,11 @@ export async function ensureDir(dir: string): Promise<string> {
 
 export async function exists(p: string): Promise<boolean> {
   return !!backend && (await backend.stat(p)) !== null
+}
+
+/** Size and modification time, or null if missing. */
+export async function stat(p: string): Promise<Stat | null> {
+  return backend ? backend.stat(p) : null
 }
 
 /** Modification time in ms, or 0 if missing. */
@@ -404,16 +410,51 @@ export async function premiereDisplayColourManagement(major: number): Promise<bo
 /** Premiere's Viewer Gamma when the project has never changed it. */
 export const DEFAULT_VIEWER_GAMMA = 2.4
 
-let projectCache: { path: string; mtime: number; xml: string } | null = null
+/**
+ * The project file as last read: its XML, or why it couldn't be read, and
+ * what has been parsed out of it since (fromProject).
+ */
+let projectCache: { path: string; mtime: number; xml: string | null; error: Error | null; at: number; parsed: Map<string, unknown> } | null = null
 
-/** The .prproj's XML (gunzipped), re-read only when the file changes. Throws if it can't be read. */
+/** How long a failed read stands before the file is tried again. */
+const PROJECT_RETRY_MS = 30_000
+
+/**
+ * The .prproj's XML (gunzipped), re-read only when the file changes. Throws
+ * if it can't be read, and again without retrying for the next half minute:
+ * one capture or Apply asks for several things from the file, and each would
+ * otherwise wait out its own failed read of a large project.
+ */
 async function projectXml(projectPath: string): Promise<string> {
   const t = await mtime(projectPath)
-  if (projectCache && projectCache.path === projectPath && projectCache.mtime === t) return projectCache.xml
-  let bytes = await readBytes(projectPath)
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzip(bytes)
-  projectCache = { path: projectPath, mtime: t, xml: new TextDecoder().decode(bytes) }
-  return projectCache.xml
+  const c = projectCache
+  if (c && c.path === projectPath && c.mtime === t) {
+    if (c.xml !== null) return c.xml
+    if (c.error && Date.now() - c.at < PROJECT_RETRY_MS) throw c.error
+  }
+  try {
+    let bytes = await readBytes(projectPath)
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzip(bytes)
+    const xml = new TextDecoder().decode(bytes)
+    projectCache = { path: projectPath, mtime: t, xml, error: null, at: Date.now(), parsed: new Map() }
+    return xml
+  } catch (e) {
+    const error = e instanceof Error ? e : new Error(String(e))
+    projectCache = { path: projectPath, mtime: t, xml: null, error, at: Date.now(), parsed: new Map() }
+    throw error
+  }
+}
+
+/**
+ * `parse` of the project's XML, kept under `key` until the file changes:
+ * every capture asks again, and each parse walks the whole file. What comes
+ * back is shared between callers, so it is only ever read.
+ */
+async function fromProject<T>(projectPath: string, key: string, parse: (xml: string) => T): Promise<T> {
+  const xml = await projectXml(projectPath)
+  const parsed = projectCache!.parsed
+  if (!parsed.has(key)) parsed.set(key, parse(xml))
+  return parsed.get(key) as T
 }
 
 /**
@@ -422,7 +463,7 @@ async function projectXml(projectPath: string): Promise<string> {
  * have the sequence (never saved since it was made).
  */
 export async function projectSequenceColour(projectPath: string, guid: string | null, name: string | null): Promise<ColourSetup | null> {
-  return sequenceColourFromProject(await projectXml(projectPath), guid, name)
+  return fromProject(projectPath, `colour|${guid}|${name}`, (xml) => sequenceColourFromProject(xml, guid, name))
 }
 
 /**
@@ -431,17 +472,17 @@ export async function projectSequenceColour(projectPath: string, guid: string | 
  * the UXP build. null when the file doesn't have the sequence.
  */
 export async function projectSequenceClips(projectPath: string, guid: string | null, name: string | null): Promise<SavedClip[] | null> {
-  return sequenceClipsFromProject(await projectXml(projectPath), guid, name)
+  return fromProject(projectPath, `clips|${guid}|${name}`, (xml) => sequenceClipsFromProject(xml, guid, name))
 }
 
 /** Whether Premiere converts log media in the sequence itself, as last saved (core/prproj.ts); null when the file doesn't say. */
 export async function projectLogColourManagement(projectPath: string, guid: string | null, name: string | null): Promise<boolean | null> {
-  return logColourManagementFromProject(await projectXml(projectPath), guid, name)
+  return fromProject(projectPath, `log|${guid}|${name}`, (xml) => logColourManagementFromProject(xml, guid, name))
 }
 
 /** The sequence's own Color Mode Effect's operations as last saved (Premiere 27), else null. */
 export async function projectSequenceColorMode(projectPath: string, guid: string | null, name: string | null): Promise<ColorModeOp[] | null> {
-  return sequenceColorModeFromProject(await projectXml(projectPath), guid, name)
+  return fromProject(projectPath, `colorMode|${guid}|${name}`, (xml) => sequenceColorModeFromProject(xml, guid, name))
 }
 
 /**

@@ -21,7 +21,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(MSVC)
-  add_compile_options(/W3 /O2 /fp:fast /utf-8)
+  # /fp:precise, not /fp:fast, for the reason clang gets no -ffast-math below.
+  add_compile_options(/W3 /O2 /fp:precise /utf-8)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
   # No -ffast-math: it lets clang drop the NaN/range guards the LUT code relies on.

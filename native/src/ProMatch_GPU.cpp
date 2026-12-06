@@ -19,14 +19,17 @@
 #include "PrSDKAESupport.h"
 #include "PrGPUFilterModule.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <tuple>
 
 #include "ProMatch.h"
+#include "live_colour.h"  // what Premiere reports about colour, to effect.log on request
 #include "lut_engine.h"
 #ifdef _WIN32
 #include "gpu_api.h"
@@ -68,12 +71,18 @@ struct Device {
     std::shared_ptr<const pm::Lut3D> lut;
 };
 
+// By device index, framework and the handles Premiere gives for it: a kernel
+// and a LUT buffer belong to the context they were made in, and Premiere can
+// hand the same index another framework or context within one session (the
+// renderer changed in Project Settings). By index alone, the old framework's
+// kernel would then be launched with the new one's handles.
+using DeviceKey = std::tuple<csSDK_uint32, int, void*, void*>;
 std::mutex gDevicesMu;
-std::map<csSDK_uint32, std::unique_ptr<Device>> gDevices;
+std::map<DeviceKey, std::unique_ptr<Device>> gDevices;
 
-Device& DeviceFor(csSDK_uint32 index) {
+Device& DeviceFor(csSDK_uint32 index, const PrGPUDeviceInfo& info) {
     std::lock_guard<std::mutex> lock(gDevicesMu);
-    auto& d = gDevices[index];
+    auto& d = gDevices[DeviceKey(index, int(info.outDeviceFramework), info.outContextHandle, info.outDeviceHandle)];
     if (!d) d.reset(new Device());
     return *d;
 }
@@ -227,14 +236,13 @@ public:
         // Read the LUT now (it can't vary over time): Render then has it, and
         // the parameter probe runs even when this device is declined below.
         ReadLut(0);
-        Device& d = DeviceFor(mDeviceIndex);
+        LogLive("init");
+        Device& d = DeviceFor(mDeviceIndex, mDeviceInfo);
         std::lock_guard<std::mutex> lock(d.mu);
+        const bool wasReady = d.ready;
         if (!PrepareDevice(d, mDeviceInfo)) return suiteError_Fail;
-        static bool logged = false;
-        if (!logged) {
-            logged = true;
-            pm::logLine("GPU: filter ready on device %u (%s)", mDeviceIndex, FrameworkName(mDeviceInfo.outDeviceFramework));
-        }
+        // Once per device and context: more lines than devices means Premiere made new contexts.
+        if (!wasReady) pm::logLine("GPU: filter ready on device %u (%s)", mDeviceIndex, FrameworkName(mDeviceInfo.outDeviceFramework));
         // A LUT lookup keeps up with playback. Premiere colours the render
         // bar from this: left at 0, every ProMatch segment shows red.
         ioInstanceData->outIsRealtime = kPrTrue;
@@ -269,6 +277,7 @@ public:
         const int bpp = GetGPUBytesPerPixel(format);
 
         LogSetup(format, width, height, srcData == dstData, amount, srcRowBytes, dstRowBytes);
+        LogLive("render");
         // The calibration pattern replaces the frame whatever Amount says.
         // Otherwise nothing to do in place; for separate frames, an identity
         // LUT at Amount 0 copies exactly.
@@ -277,8 +286,10 @@ public:
         if (!active && !probe && srcData == dstData) return suiteError_NoError;
         const std::shared_ptr<const pm::Lut3D> use = active ? mLut : Identity();
 
-        Device& d = DeviceFor(mDeviceIndex);
+        Device& d = DeviceFor(mDeviceIndex, mDeviceInfo);
         std::lock_guard<std::mutex> lock(d.mu);
+        // Initialize prepared it; a device that was never made ready has no kernel to launch.
+        if (!d.ready) return suiteError_Fail;
         if (!UploadLut(d, mDeviceInfo, use)) return suiteError_Fail;
         const pm::Lut3D& lut = *use;
         LutKernelArgs args;
@@ -393,22 +404,47 @@ private:
 
     void LogSetup(PrPixelFormat format, int width, int height, bool inPlace, float amount, long srcRowBytes,
                   long dstRowBytes) {
-        static std::mutex mu;
-        static std::string last;
+        // Each setup once (pm::firstSight), Amount only as on or off: with the
+        // number, dragging it wrote a line (and opened the log) on every frame.
         char key[240];
-        std::snprintf(key, sizeof(key), "GPU Render %s fmt=%s %dx%d %s rowbytes=%ld/%ld amount=%.3f link=%ld %s lut=%d id=%ld%s",
+        std::snprintf(key, sizeof(key), "GPU Render %s fmt=%s %dx%d %s rowbytes=%ld/%ld amount=%s link=%ld %s lut=%d id=%ld%s",
                       FrameworkName(mDeviceInfo.outDeviceFramework),
                       format == PrPixelFormat_GPU_BGRA_4444_32f ? "32f" : "16f", width, height,
-                      inPlace ? "in-place" : "src->dst", srcRowBytes, dstRowBytes, amount, mLink, mSource,
+                      inPlace ? "in-place" : "src->dst", srcRowBytes, dstRowBytes, amount > 0.f ? "on" : "off", mLink, mSource,
                       mLut ? (mLut->probe ? mLut->probe : mLut->size) : 0, mLut ? mLut->id : 0L,
                       mLut && mLut->probe ? " pattern" : "");
-        std::lock_guard<std::mutex> lock(mu);
-        if (last != key) {
-            last = key;
-            pm::logLine("%s", key);
-        }
+        if (pm::firstSight(key)) pm::logLine("%s", key);
     }
 
+    // What Premiere reports about the sequence's and the clip's colour
+    // (live_colour.h): to <data>/live/<link>.json for the panel, and, while
+    // <data>/live-colour exists, in full to effect.log, each distinct line
+    // once. Asked when the instance is made and again while it renders: a
+    // capture or an Apply renders the clip, so the panel finds a fresh record.
+    void LogLive(const char* where) {
+        // At render, twice a second at most: these are suite calls.
+        const auto now = std::chrono::steady_clock::now();
+        if (mLiveAsked && now - mLiveAt < std::chrono::milliseconds(500)) return;
+        mLiveAsked = true;
+        mLiveAt = now;
+        const bool probe = pmlive::wanted();
+        if (mLink <= 0 && !probe) return;  // no one to tell
+        pmlive::Reading r;
+        pmlive::readClip(r, mVideoSegmentSuite, mMemoryManagerSuite, mNodeID);
+        // The media node names the working space as the project file does; the profile's name is second best.
+        pmlive::readSequence(r, mSuites->utilFuncs->getSPBasicSuite(), mMemoryManagerSuite, mTimelineID,
+                             probe || pmlive::profileName(r.sequence).empty());
+        pmlive::writeRecord(mLink, pmlive::recordBody(r, mLink, PM_BUILD));
+        if (!probe) return;
+        char key[1000];
+        std::snprintf(key, sizeof(key), "live seq %s link=%ld timeline=%d %s", where, mLink, (int)mTimelineID, pmlive::sequenceLine(r).c_str());
+        if (pm::firstSight(key)) pm::logLine("%s", key);
+        std::snprintf(key, sizeof(key), "live clip %s link=%ld %s", where, mLink, pmlive::clipLine(r).c_str());
+        if (pm::firstSight(key)) pm::logLine("%s", key);
+    }
+
+    bool mLiveAsked = false;
+    std::chrono::steady_clock::time_point mLiveAt;
     bool mLutRead = false;
     std::shared_ptr<const pm::Lut3D> mLut;
     long mLink = 0;

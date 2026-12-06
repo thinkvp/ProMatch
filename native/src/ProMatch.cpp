@@ -66,6 +66,10 @@ enum {
     DISK_LINK = 9,
 };
 
+// The PiPL's version and GlobalSetup's must agree (build 21 shipped with the PiPL still at 20's).
+static_assert(PM_VERSION_PACKED == PF_VERSION(PM_MAJOR, PM_MINOR, PM_BUG, PF_Stage_DEVELOP, PM_BUILD),
+              "ProMatch.h: PM_VERSION_PACKED is out of step with PM_BUILD");
+
 static const A_long kPremiere = 'PrMr';
 static int kArbRefcon;  // its address tags our arbitrary-data callbacks
 
@@ -89,8 +93,12 @@ static PF_Err About(PF_InData* in_data, PF_OutData* out_data) {
 
 static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data) {
     const A_long h = in_data->appl_id;
-    pm::logLine("GlobalSetup build %d host=%c%c%c%c api=%d.%d", PM_BUILD, char(h >> 24), char(h >> 16), char(h >> 8),
-                char(h), in_data->version.major, in_data->version.minor);
+    char setup[96];
+    std::snprintf(setup, sizeof(setup), "GlobalSetup build %d host=%c%c%c%c api=%d.%d", PM_BUILD, char(h >> 24),
+                  char(h >> 16), char(h >> 8), char(h), in_data->version.major, in_data->version.minor);
+    // Also the first line of a log that starts again (lut_engine.h logLine).
+    pm::setLogHeader(setup);
+    pm::logLine("%s", setup);
     out_data->my_version = PF_VERSION(PM_MAJOR, PM_MINOR, PM_BUG, PF_Stage_DEVELOP, PM_BUILD);
     out_data->out_flags = PM_OUTFLAGS;
     out_data->out_flags2 = PM_OUTFLAGS2;
@@ -432,16 +440,18 @@ static void RequestEdit(PF_InData* in_data, PF_ParamDef* params[]) {
               false);
         return;
     }
+    // As a string, however long the name: cut short it would not be JSON, and
+    // the panel would drop the request without a word.
     std::string name;
     for (char c : lut->name) {
         if (c == '"' || c == '\\') name.push_back('\\');
-        name.push_back(c);
+        name.push_back((unsigned char)c < 0x20 ? ' ' : c);
     }
-    char json[600];
-    std::snprintf(json, sizeof(json), "{\"id\":%ld,\"name\":\"%s\",\"at\":%lld}\n", lut->id, name.c_str(), NowMs());
+    const std::string json =
+        "{\"id\":" + std::to_string(lut->id) + ",\"name\":\"" + name + "\",\"at\":" + std::to_string(NowMs()) + "}\n";
     FILE* f = pm::openFile(pm::dataPath(L"edit-request.json"), "wb");
     if (f) {
-        std::fputs(json, f);
+        std::fwrite(json.data(), 1, json.size(), f);
         std::fclose(f);
     }
     pm::logLine("Edit LUT: requested match %ld (%s)", lut->id, lut->name.c_str());
@@ -613,6 +623,13 @@ static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Para
             return PF_Err_NONE;
         }
     }
+    // The effect's own text holds up to 129 points a side (parseEmbeddedText):
+    // a bigger LUT would be stored and then refused, leaving the clip unmatched.
+    if (cube.size > 129) {
+        pm::logLine("LUT button: %s is %d points a side (129 at most)", pm::toUtf8(path).c_str(), cube.size);
+        Alert(L"This LUT has " + std::to_wstring(cube.size) + L" points a side. ProMatch takes LUTs of up to 129.", true);
+        return PF_Err_NONE;
+    }
     std::wstring stem = path.substr(path.find_last_of(L"\\/") + 1);
     const size_t dot = stem.find_last_of(L'.');
     if (dot != std::wstring::npos) stem.resize(dot);
@@ -676,18 +693,15 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
     const long id = lut ? lut->id : 0;
     const char* source = !lut ? "none" : (lut->probe ? "pattern" : from);
 
-    // Log each new render setup once, not every frame.
+    // Log each new render setup once, not every frame: Amount only as on or
+    // off, or dragging it would write a line (and open the log) per frame.
     {
-        static std::mutex mu;
-        static std::string last;
         char key[200];
-        std::snprintf(key, sizeof(key), "Render fmt=%s %dx%d rowbytes=%ld id=%ld link=%ld amount=%.3f lut=%s %d",
+        std::snprintf(key, sizeof(key), "Render fmt=%s %dx%d rowbytes=%ld id=%ld link=%ld amount=%s lut=%s %d",
                       isFloat ? "BGRA32f" : (layout == pm::Layout::BGRA ? "BGRA8u" : "ARGB8"), (int)output->width,
-                      (int)output->height, (long)output->rowbytes, id, LinkOf(params), amount, source,
-                      lut ? (lut->probe ? lut->probe : lut->size) : 0);
-        std::lock_guard<std::mutex> lock(mu);
-        if (last != key) {
-            last = key;
+                      (int)output->height, (long)output->rowbytes, id, LinkOf(params), amount > 0.f ? "on" : "off",
+                      source, lut ? (lut->probe ? lut->probe : lut->size) : 0);
+        if (pm::firstSight(key)) {
             // What the effect is handed (min/mean/max per channel on a sparse grid),
             // so the log shows each format's encoding: in a colour-managed sequence
             // the 8-bit and float frames need not hold the same values.

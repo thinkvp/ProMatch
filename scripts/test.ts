@@ -19,9 +19,10 @@ import { suggestPairs } from '../src/core/auto.ts'
 import type { FaceMesh } from '../src/core/faces.ts'
 import { facing, pairFaces, suggestFromMatches } from '../src/core/geo-auto.ts'
 import { type Correspondence, type Homography, type Pt, applyH, findPlanes, ransacHomography } from '../src/core/homography.ts'
-import { type Calibration, type ClipGeometry, PROBE_N, chooseShape, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, workingLut } from '../src/core/calibrate.ts'
+import { type Calibration, type ClipGeometry, PROBE_N, chooseShape, isIdentity, needsCalibration, probeColour, probeLayout, probePlacement, probeText, readProbe, setupKey, workingLut } from '../src/core/calibrate.ts'
 import { type ColorModeOp, describeColourSpace, logColourManagementFromProject, sequenceClipsFromProject, sequenceColorModeFromProject, sequenceColourFromProject } from '../src/core/prproj.ts'
 import { activeOps, checkLogConversion, colorModeAfter, colorModeKey, colorModePhrase } from '../src/core/colormode.ts'
+import { liveSetup, parseLiveRecord, withLive } from '../src/core/live.ts'
 import { stripColourChunks } from '../src/core/png.ts'
 import { captureFitTests } from './capture-fit.ts'
 import { cameraB } from './synthetic.ts'
@@ -755,6 +756,32 @@ ${inner}
 }
 
 {
+  // The effect's own report of the colour setup (core/live.ts), records as effect build 24 writes them (Premiere 27.0).
+  const record = (working: string, more = '') =>
+    `{"v":1,"build":24,"link":5068213,"working":${working}${more},"sdrGamma":240,"graphicsWhite":203,"clip":{"name":"111_3939.MXF","input":"Media","stream":"1012,1001,1,Full,YCC,10-bit,Scene-Referred"},"at":1796161237000}\n`
+  const aces = parseLiveRecord(record('{"name":"ACEScct","icc":"","type":"SEI","primaries":1001,"transfer":900,"matrix":0,"full":true,"rgb":true,"scene":true}', ',"autoToneMap":false'))
+  const rec709 = parseLiveRecord(record('{"name":"BT.709 RGB Full","icc":"","type":"SEI","primaries":1,"transfer":1,"matrix":0,"full":true,"rgb":true,"scene":false}', ',"autoToneMap":true'))
+  check('live record: read as the effect writes it', !!aces && aces.link === 5068213 && aces.at === 1796161237000 && aces.working.name === 'ACEScct' && aces.working.codes?.transfer === 900 && aces.working.codes.scene && aces.autoToneMap === false && aces.clip.stream.startsWith('1012,1001'), JSON.stringify(aces))
+  check('  ...and anything else is no record', parseLiveRecord('') === null && parseLiveRecord('{"v":1,"link":5') === null && parseLiveRecord('{"v":2,"link":5,"at":1}') === null && parseLiveRecord('null') === null)
+  const file = { working: { name: 'Rec. 709', isSceneReferred: false, primaries: 0, transfer: 0, matrix: 0 }, autoToneMap: false, gamutCompression: true, linearComposite: true, sequence: 'Seq' }
+  const a = withLive(file, aces!)
+  check('live: an unsaved change to ACEScct replaces the file\'s Rec. 709, and says what the file had', a.live === true && a.working.name === 'ACEScct' && a.working.isSceneReferred && a.saved?.working.name === 'Rec. 709' && a.gamutCompression && a.linearComposite && a.sequence === 'Seq' && needsCalibration(a), JSON.stringify(a))
+  const same = withLive(file, parseLiveRecord(record('{"name":"BT.709 RGB Full","icc":"","type":"SEI","primaries":1,"transfer":1,"matrix":0,"full":true,"rgb":true,"scene":false}', ',"autoToneMap":false'))!)
+  check('  ...a report that agrees leaves the setup and its key as the file has them', same.live === true && same.saved === undefined && setupKey(same) === setupKey(file) && same.working === file.working)
+  const tone = withLive(file, rec709!)
+  check('  ...tone mapping alone counts as a change', tone.working === file.working && tone.autoToneMap && tone.saved?.autoToneMap === false && setupKey(tone) !== setupKey(file))
+  const back = withLive(a, parseLiveRecord(record('{"name":"BT.709 RGB Full","icc":"","type":"SEI","primaries":1,"transfer":1,"matrix":0,"full":true,"rgb":true,"scene":false}', ',"autoToneMap":false'))!)
+  check('  ...a later report is taken from what the file said, not from the earlier report', back.working.name === 'Rec. 709' && back.saved === undefined && setupKey(back) === setupKey(file), JSON.stringify(back))
+  const acesFile = { ...file, working: { name: 'ACEScct', isSceneReferred: true, primaries: 0, transfer: 0, matrix: 0 } }
+  check('  ...the same working space keeps the file\'s key, so its calibration is found again', setupKey(withLive(acesFile, aces!)) === setupKey(acesFile))
+  const noName = parseLiveRecord(record('{"name":"","icc":"","type":"SEI","primaries":1,"transfer":1,"matrix":0,"full":true,"rgb":true,"scene":false}'))!
+  const icc = parseLiveRecord(record('{"name":"","icc":"ACEScct","type":"SEI","primaries":1001,"transfer":900,"matrix":0,"full":true,"rgb":true,"scene":true}'))!
+  const nothing = parseLiveRecord(record('{"name":"","icc":"","type":"undefined"}'))!
+  check('  ...without the media node\'s name: Rec. 709 from its codes, else the profile\'s name, else nothing is changed',
+    liveSetup(acesFile, noName)?.working.name === 'Rec. 709' && liveSetup(file, icc)?.working.name === 'ACEScct' && liveSetup(file, nothing) === null && withLive(file, nothing) === file)
+}
+
+{
   // Clips from a saved .prproj (UXP build): Scale to Frame Size and media colour, shapes as Premiere 26.3 writes them.
   const item = (id: number, sub: number, start: number | null, end: number, chain?: number) => `	<VideoClipTrackItem ObjectID="${id}" ClassID="c" Version="8">
 		<ClipTrackItem Version="8">
@@ -844,6 +871,36 @@ ${stream(61, '1012,1001,1,Full,YCC,10-bit,Scene-Referred', 'Rec. 709')}
   check('  ...a nest has no media colour; names lose their entities', c.media === null && c.name === 'Title & logo')
   check('  ...Lumetri LUTs from its settings (empty and preset entries skipped), other effects not counted', a.lumetri === 1 && a.luts.length === 1 && a.luts[0].endsWith('\\1_SGamut3CineSLog3_To_LC-709.cube'), JSON.stringify([a.lumetri, a.luts]))
   check('  ...an untouched Lumetri has no LUT; no effects, no Lumetri', b.lumetri === 1 && !b.luts.length && c.lumetri === 0 && !c.luts.length)
+  // Premiere writes a value several parameters share once, and elsewhere only its hash.
+  const held = /<StartKeyframeValue Encoding="base64">(PEx1[^<]+)<\/StartKeyframeValue>/.exec(xml)!
+  const none = '<Name>Blob</Name><StartKeyframeValue Encoding="base64"></StartKeyframeValue>'
+  const shared = xml
+    .replace(held[0], `<StartKeyframeValue Encoding="base64" BinaryHash="h-1">${held[1]}</StartKeyframeValue>`)
+    .replace(none, '<Name>Blob</Name><StartKeyframeValue Encoding="base64" BinaryHash="h-2"/>')
+    .replace(none, '<Name>Blob</Name><StartKeyframeValue Encoding="base64" BinaryHash="h-1"/>')
+  const [a2, b2] = sequenceClipsFromProject(shared, 'seq-1') ?? []
+  check('  ...Lumetri settings held elsewhere in the file and named here by their hash; an unknown hash is no LUT', a2?.luts.length === 1 && b2?.luts.length === 1 && b2.luts[0] === a2.luts[0], JSON.stringify([a2?.luts, b2?.luts]))
+  // A Color And Contrast operation at its defaults, but for its Balance wheels (binary, shared by hash like the Lumetri's settings).
+  const wheelAtRest = 'AAAAAAAAAAAAAAAAAADgPwAAAAAAAAAA'
+  const sliders: Array<[number, string, string]> = [[410, 'Exposure', '0.'], [411, 'Saturation', '1.'], [412, 'Contrast', '1.'], [413, 'Black', '0.'], [414, 'Temperature', '0.'], [415, 'Tint', '0.']]
+  const wheels = (values: string[]) => {
+    const ids = [...sliders.map((s) => s[0]), ...values.map((_, i) => 420 + i)]
+    const x = `<PremiereData>
+	<Sequence ObjectUID="seq-9" ClassID="y" Version="12"><Name>S</Name><TrackGroups Version="1"><TrackGroup Version="1" Index="0"><First>{a}</First><Second ObjectRef="400"/></TrackGroup></TrackGroups></Sequence>
+	<VideoTrackGroup ObjectID="400" ClassID="g" Version="13"><ComponentOwner Version="1"><Components ObjectRef="401"/></ComponentOwner></VideoTrackGroup>
+${chain(401, [402])}
+${compound(402, 403)}
+${chain(403, [404])}
+	<VideoFilterComponent ObjectID="404" ClassID="f" Version="9"><Component Version="7"><Params Version="1">${ids.map((id, i) => `<Param Index="${i}" ObjectRef="${id}"/>`).join('')}</Params><DisplayName>Color And Contrast</DisplayName></Component><MatchName>AE.ADBE Color And Contrast</MatchName></VideoFilterComponent>
+${sliders.map(([id, name, v]) => `	<VideoComponentParam ObjectID="${id}" ClassID="p" Version="10"><ComponentParam Version="1"><Name>${name}</Name></ComponentParam><StartKeyframe>-91445760000000000,${v},0,0,0,0,0,0</StartKeyframe></VideoComponentParam>`).join('\n')}
+${values.map((v, i) => `	<ArbVideoComponentParam ObjectID="${420 + i}" ClassID="a" Version="3">\n		<Name>Balance</Name>\n		<StartKeyframePosition>-91445760000000000</StartKeyframePosition>\n		${v}\n	</ArbVideoComponentParam>`).join('\n')}
+</PremiereData>`
+    return sequenceColorModeFromProject(x, 'seq-9')?.[0]?.untouched
+  }
+  const heldWheel = (v: string, hash: string) => `<StartKeyframeValue Encoding="base64" BinaryHash="${hash}">${v}</StartKeyframeValue>`
+  const sharedWheel = (hash: string) => `<StartKeyframeValue Encoding="base64" BinaryHash="${hash}"/>`
+  check('  ...Color And Contrast with every slider and Balance wheel at rest does nothing (wheels held or named by hash)', wheels([heldWheel(wheelAtRest, 'w-1'), sharedWheel('w-1'), sharedWheel('w-1')]) === true && wheels([]) === true)
+  check('  ...a moved Balance wheel changes the picture, held or by hash; so does one that can\'t be read', wheels([heldWheel(wheelAtRest, 'w-1'), heldWheel('AAAAAAAA8D8AAAAAAADgPwAAAAAAAAAA', 'w-2')]) === false && wheels([heldWheel('AAAAAAAA8D8AAAAAAADgPwAAAAAAAAAA', 'w-2'), sharedWheel('w-2')]) === false && wheels([sharedWheel('w-3')]) === false)
   const cmShape = (b.colorMode ?? []).map((o) => [o.name, o.lut, o.muted])
   check('  ...Color Mode operations in order, groups flattened, a LUT Transform by its LUT, a toggled-off group mutes its operations', JSON.stringify(cmShape.slice(0, 2)) === JSON.stringify([['Creative & Log', 'Creative & Log', false], ['Color And Contrast', null, true]]), JSON.stringify(b.colorMode))
   const untouched = (b.colorMode ?? []).map((o) => o.untouched)

@@ -27,6 +27,7 @@ import { type Calibration, type ClipGeometry, type ColourSetup, PROBE_N, type Pr
 import { type FracRect, cropBox, turnBack } from '../core/capture.ts'
 import { activeOps, checkLogConversion, clipLuts, colorModeAfter, colorModeKey, colorModePhrase, colorModeUnknown, premiereConverts } from '../core/colormode.ts'
 import type { ColorModeOp } from '../core/prproj.ts'
+import { type LiveRecord, type WithLive, parseLiveRecord, withLive } from '../core/live.ts'
 import { type Lut3D, applyLutToPixels, bakeLut, toCube, toEmbeddedText } from '../core/lut.ts'
 import {
   DEFAULT_OPTIONS,
@@ -194,6 +195,15 @@ function grade(de: number): 'good' | 'ok' | 'bad' {
 
 const MARKER_COLOURS = ['#ffd23f', '#3fd0ff', '#ff6bd6', '#7dff6b', '#ff9b3f', '#b28dff', '#ff4f5e', '#4fffc1']
 const PREVIEW_MAX_W = 1280
+/** The sequence's colour setup, and whether the effect's own report is in it (core/live.ts). */
+type LiveColour = WithLive<Awaited<ReturnType<typeof host.sequenceColour>>>
+/**
+ * How much older than the capture or Apply that should have refreshed it a
+ * report may be: the effect rewrites an unchanged one once a second at most.
+ */
+const LIVE_SLACK_MS = 1500
+/** In a result card (showResult): both frames again where they were captured, points kept, then Apply (App.recapture). */
+const RECAPTURE_BUTTON = '<button data-r="recapture" title="Captures the source and target again where they were captured, keeps the points, and applies the match">Recapture both and apply</button>'
 const PREVIEW_LUT_SIZE = 33
 
 function $(sel: string, root: ParentNode = document): HTMLElement {
@@ -326,6 +336,16 @@ export class App {
   private restoring = false
   /** Measure the calibration afresh on the next Apply (set by each new target capture). */
   private recalibrate = false
+  /**
+   * A sequence's colour setup as Premiere reported it to the effect (core/live.ts),
+   * kept while the saved project is older than it: what the file says about
+   * that sequence may not be how it is now.
+   */
+  private liveSeen: { sequence: string; record: LiveRecord } | null = null
+  /** The last wait for the effect's report after an Apply ran out (software rendering, or the clip isn't at the playhead). */
+  private liveMissed = false
+  /** Recapture (both frames again, then Apply) is running. */
+  private recapturing = false
   /** Snapshots of `pairs` before each change, for Ctrl+Z / Ctrl+Shift+Z. */
   private undoStack: Pair[][] = []
   private redoStack: Pair[][] = []
@@ -853,8 +873,10 @@ export class App {
     $('[data-meta]', el).title = `${path ?? label}${colour ? `
 Captured in ${setupName(colour)} colour management` : ''}`
     const other = this.frames[role === 'source' ? 'target' : 'source']
-    if (!this.restoring && colour && other?.colour && setupKey(colour) !== setupKey(other.colour)) {
-      log(`The ${role} was captured in ${setupName(colour)} but the ${role === 'source' ? 'target' : 'source'} in ${setupName(other.colour)}: recapture it so both see the same colour management.`, 'warn')
+    // (Recapture takes the other frame next.)
+    if (!this.restoring && !this.recapturing && colour && other?.colour && setupKey(colour) !== setupKey(other.colour)) {
+      const fix = this.canRecapture() ? 'Apply captures both again where they were, with their points' : 'recapture it so both see the same colour management'
+      log(`The ${role} was captured in ${setupName(colour)} but the ${role === 'source' ? 'target' : 'source'} in ${setupName(other.colour)}: ${fix}.`, 'warn')
     }
     const raw = this.unconverted()
     if (!this.restoring && raw) log(raw.replace(/<[^>]+>/g, ''), 'warn')
@@ -1015,13 +1037,87 @@ Captured in ${setupName(colour)} colour management` : ''}`
     this.scheduleUpdate()
   }
 
-  private async capture(role: Role): Promise<void> {
+  /**
+   * Whether a capture labelled `label` of `clip` shows what `prev` does: the
+   * same clip at the same place in the sequence, framed the same way. Then
+   * the points are still on the things they were put on.
+   */
+  private sameShot(prev: Frame, label: string, clip: host.CaptureClip | null): boolean {
+    if (!prev.clip || !clip || prev.label !== label || prev.clip.track !== clip.track) return false
+    const a = prev.clip.whole
+    const b = clip.whole
+    if (!a || !b) return !a && !b
+    const near = (x: number, y: number) => Math.abs(x - y) < 1e-4
+    return (
+      a.width === b.width && a.height === b.height && (a.turn ?? 0) === (b.turn ?? 0) &&
+      near(a.rect.x0, b.rect.x0) && near(a.rect.y0, b.rect.y0) && near(a.rect.x1, b.rect.x1) && near(a.rect.y1, b.rect.y1)
+    )
+  }
+
+  /** Both frames were captured from clips at places ProMatch can go back to (UXP build, captured by 0.4.103 or later). */
+  private canRecapture(): boolean {
+    return host.platform === 'uxp' && ROLES.every((role) => this.frames[role]?.clip?.at !== undefined)
+  }
+
+  /**
+   * Both frames again where they were captured, points kept, and the match
+   * made from them: for frames captured under another colour setup than the
+   * sequence has now. False when either couldn't be (the Log says why).
+   */
+  private async recaptureFrames(): Promise<boolean> {
+    if (this.recapturing) return false
+    this.recapturing = true
     try {
+      // The target first: with ProMatch on it, its capture brings the effect's
+      // report, and the source is then tagged with the setup as it is now.
+      for (const role of ['target', 'source'] as const) if (!(await this.capture(role, true))) return false
+      // The match from the new frames, not the one the next tick would bring.
+      if (this.updateTimer) {
+        clearTimeout(this.updateTimer)
+        this.updateTimer = null
+      }
+      this.update()
+      return true
+    } finally {
+      this.recapturing = false
+    }
+  }
+
+  /** The Recapture button: recaptureFrames, then Apply. Apply does this by itself when it can; the button is for when that failed. */
+  private async recapture(): Promise<void> {
+    if (await this.recaptureFrames()) await this.apply({ note: '' })
+  }
+
+  /**
+   * The frame at the playhead as `role`'s. `again`: the frame it has now,
+   * where it was captured, instead. Says whether it got one.
+   */
+  private async capture(role: Role, again = false): Promise<boolean> {
+    try {
+      const prev = this.frames[role]
+      const from = prev?.clip
+      const where = again && from && from.at !== undefined ? { at: from.at, track: from.track, name: from.name, sequence: (prev!.colour as { sequence?: string } | null)?.sequence } : undefined
+      if (again && !where) throw new Error(`ProMatch doesn't know where the ${role} was captured, so capture it by hand.`)
       const base = files.join(files.capturesDir(), `${role}-${Date.now()}`)
-      log(`Capturing ${role} frame…`)
-      const info = await host.captureFrame(base)
+      log(again ? `Capturing the ${role} again (${prev!.label})…` : `Capturing ${role} frame…`)
+      const since = Date.now()
+      const info = await host.captureFrame(base, where)
       // The colour setup it was captured under: Apply checks it hasn't changed since.
-      const colour = await host.sequenceColour().catch(() => null)
+      let colour = await this.sequenceColour().catch(() => null)
+      // A clip that carries ProMatch rendered for this capture, so its effect
+      // (build 24+) has just reported the setup as Premiere has it now.
+      if (colour && info.clip?.link && host.platform === 'uxp') {
+        const rec = await this.liveRecord(info.clip.link, since, 300)
+        if (rec) {
+          const was = colour
+          colour = withLive(colour, rec)
+          if (colour.live) this.liveSeen = { sequence: colour.sequence, record: rec }
+          if (colour.live && setupKey(colour) !== setupKey(was))
+            log(`Premiere reports ${colour.sequence} as ${setupName(colour)}${colour.saved ? `; the saved project says ${setupName(colour.saved)}, so it hasn't been saved since that changed` : ''}. This frame is taken as captured in ${setupName(colour)}.`)
+        }
+      }
+      if (colour?.readError && !colour.live)
+        log(`Could not read the saved project (${colour.readError}), so this frame is taken as captured in Rec. 709, and what ProMatch reads from the file about its clip (its colour space, its LUTs) is missing.`, 'warn')
       void this.refreshProjectGamma()
       const file = await files.waitForFile([`${base}.png`, base])
       // Just the clip: the bars around a clip fitted whole show the tracks below.
@@ -1029,17 +1125,28 @@ Captured in ${setupName(colour)} colour management` : ''}`
       if (whole) await cropCapture(file, whole.rect, info.width, info.height, whole.turn === 90)
       const who = info.clip ? info.clip.name : info.sequence
       const label = `${who} @ ${info.timecode}${info.clip?.multicam ? ' (multicam)' : ''}`
+      // The same frame again (after a change in Premiere: the colour setup, a
+      // grade) is the same match, with its points where they were.
+      const same = !!prev && this.sameShot(prev, label, info.clip)
+      const match = this.matchId
       await this.loadImage(role, await files.readDataUrl(file), label, file, colour, info.clip)
+      if (same) {
+        this.matchId = match
+        this.scheduleSave()
+        if (this.pairs.length) log(`The same ${role} frame as before: kept the ${this.pairs.length} point(s) on it.`)
+      }
       // A new frame shows other things in other places: the old points don't belong on it.
-      this.clearPoints(` for the new ${role} frame`)
+      else this.clearPoints(` for the new ${role} frame`)
       // A new target may be a new clip or setup: measure afresh on the next Apply.
       if (role === 'target') this.recalibrate = true
       if (role === 'target' && info.clip) this.autoName(info.clip.name)
       log(`${role}: ${label}${this.leftOut(info.clip)}`)
       if (info.clip?.keyedMatch)
         log(`${info.clip.name}'s ProMatch Amount is keyframed, so ProMatch didn't switch it off (that would change the keyframes): this capture includes its match. Remove the Amount keyframes, or capture where it's at 0%.`, 'warn')
+      return true
     } catch (e) {
       log(`Capture failed: ${(e as Error).message}`, 'error')
+      return false
     }
   }
 
@@ -1993,6 +2100,60 @@ Captured in ${setupName(colour)} colour management` : ''}`
     return ''
   }
 
+  /**
+   * The active sequence's colour setup: host.sequenceColour (UXP: from the
+   * saved project), corrected by what the effect last reported for this
+   * sequence if the project hasn't been saved since.
+   */
+  private async sequenceColour(): Promise<LiveColour> {
+    const colour: LiveColour = await host.sequenceColour()
+    const seen = this.liveSeen
+    if (!seen || seen.sequence !== colour.sequence) return colour
+    // Saved since: the file has the setup again, and more of it.
+    if (!colour.readError && !colour.stale) {
+      const path = (await host.projectInfo().catch(() => ({ path: '' }))).path
+      if (path && (await files.mtime(path)) > seen.record.at) {
+        this.liveSeen = null
+        return colour
+      }
+    }
+    return withLive(colour, seen.record)
+  }
+
+  /**
+   * The effect's report for `link` (<data>/live/<link>.json, effect build
+   * 24+), if it was written since `since`: the clip rendered after that, so
+   * it says how the sequence is now. Waits up to `waitMs` for it; null when
+   * none comes (an older effect, software-only rendering, or the clip isn't
+   * what Premiere is showing).
+   */
+  private async liveRecord(link: number, since: number, waitMs: number): Promise<LiveRecord | null> {
+    const p = files.join(files.dataDir(), 'live', `${link}.json`)
+    const until = Date.now() + waitMs
+    for (;;) {
+      const rec = parseLiveRecord(await files.readText(p).catch(() => ''))
+      if (rec && rec.link === link && rec.at >= since - LIVE_SLACK_MS) return rec
+      if (Date.now() >= until) return null
+      await new Promise((r) => setTimeout(r, 120))
+    }
+  }
+
+  /**
+   * After an Apply put the effect on the clips: `colour` with the effect's
+   * report for `link` taken in, and whether that changed the setup; null
+   * when no report came. Remembers the report for the captures that follow.
+   */
+  private async liveCorrection(link: number | undefined, since: number, colour: LiveColour): Promise<{ colour: LiveColour; changed: boolean } | null> {
+    if (host.platform !== 'uxp' || !link) return null
+    const rec = await this.liveRecord(link, since, this.liveMissed ? 400 : 1500)
+    this.liveMissed = !rec
+    if (!rec) return null
+    const live = withLive(colour, rec)
+    if (!live.live) return null
+    this.liveSeen = { sequence: colour.sequence, record: rec }
+    return { colour: live, changed: setupKey(live) !== setupKey(colour) }
+  }
+
   /** The effect build Premiere loaded last (effect.log's last GlobalSetup line), or null when there's no log. */
   private async effectBuild(): Promise<number | null> {
     try {
@@ -2010,7 +2171,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
    * effect gets a LUT calibrated for what it sees (needsCalibration). Without the effect installed, fall back to the
    * Lumetri Browse… steps.
    */
-  private async apply(): Promise<void> {
+  private async apply(again?: { note: string }): Promise<void> {
     if (!this.model.used) {
       log('Nothing to apply yet: add at least one complete point pair (source + target).', 'warn')
       this.showResult('<div class="er-title">Nothing to apply yet</div><p class="small">Add at least one point on both frames.</p>', 'warn')
@@ -2027,22 +2188,53 @@ Captured in ${setupName(colour)} colour management` : ''}`
     try {
       // The frames show the picture under the colour setup they were captured
       // in. Under another one the same match would land on a different picture.
-      const colour = await host.sequenceColour().catch((e) => {
+      let colour: LiveColour | null = await this.sequenceColour().catch((e) => {
         log(`Could not read the sequence's colour settings (${(e as Error).message}); applying for Rec.709.`, 'warn')
         return null
       })
       // UXP build: the colour setup comes from the saved project (host.ts sequenceColour).
-      if (colour?.stale) log(`Sequence ${colour.sequence} isn't in the saved project yet, so ProMatch takes its colour setup as Rec. 709. Save the project if it uses another one.`, 'warn')
+      // A file that couldn't be read is not a sequence that isn't in it: say which.
+      let colourWarn: string | null = null
+      // Unless the effect has reported it since the last save (sequenceColour): then that is how it is now.
+      if (colour?.live)
+        log(`Colour setup of ${colour.sequence} as Premiere reports it: ${setupName(colour)}${colour.saved ? ` (the saved project says ${setupName(colour.saved)}: not saved since that changed)` : ''}.`)
+      else if (colour?.readError) {
+        log(`Could not read the saved project (${colour.readError}), so ProMatch can't see the colour setup of ${colour.sequence} and takes it as Rec. 709.`, 'warn')
+        colourWarn = `ProMatch could not read the saved project (${escapeHtml(colour.readError)}), so it took this sequence's colour setup as <b>Rec. 709</b>. If the sequence uses another one (ACEScct, HLG…) the match will look wrong: save the project and press <b>Apply</b> again.`
+      } else if (colour?.stale) log(`Sequence ${colour.sequence} isn't in the saved project yet, so ProMatch takes its colour setup as Rec. 709. Save the project if it uses another one.`, 'warn')
       else if (colour?.fromProject) log(`Colour setup of ${colour.sequence} as last saved: ${setupName(colour)}. Save the project after changing it.`)
-      const stale = colour ? ROLES.filter((role) => this.frames[role]?.colour && setupKey(this.frames[role]!.colour!) !== setupKey(colour)) : []
+      const atStart = colour
+      const stale = atStart ? ROLES.filter((role) => this.frames[role]?.colour && setupKey(this.frames[role]!.colour!) !== setupKey(atStart)) : []
       if (colour && stale.length) {
         const was = this.frames[stale[0]]!.colour!
+        // The setup hasn't changed as far as anyone knows: it just can't be checked.
+        if (colour.readError && !colour.live) {
+          log(`Not applied: the frames were captured in ${setupName(was)}, and the saved project couldn't be read to check ${colour.sequence} still uses it.`, 'warn')
+          this.showResult(
+            '<div class="er-title">Could not read the saved project</div>' +
+              `<p class="small">The frames were captured with <b>${escapeHtml(setupName(was))}</b>. ProMatch reads the saved project to check sequence ${escapeHtml(colour.sequence)} still uses that, and couldn't (${escapeHtml(colour.readError)}). ` +
+              'Save the project in Premiere, then press <b>Apply</b> again.</p>',
+            'warn',
+          )
+          return
+        }
         const what = stale.length === 2 ? 'Both frames were' : `The ${stale[0]} was`
+        // Capture them again as the sequence is now and apply that, when ProMatch can find them.
+        if (!again && this.canRecapture()) {
+          log(`${what} captured in ${setupName(was)}, but ${colour.sequence} is now ${setupName(colour)}: capturing both again where they were, with their points.`, 'warn')
+          if (await this.recaptureFrames())
+            return await this.apply({
+              note:
+                `${what} captured with <b>${escapeHtml(setupName(was))}</b>, but sequence ${escapeHtml(colour.sequence)} now uses <b>${escapeHtml(setupName(colour))}</b>. ` +
+                'ProMatch captured both again where they were, kept the points, and applied the match made from those.',
+            })
+        }
         log(`Not applied: ${what.toLowerCase()} captured in ${setupName(was)}, but ${colour.sequence} is now ${setupName(colour)}.`, 'warn')
         this.showResult(
           '<div class="er-title">Colour management changed</div>' +
             `<p class="small">${what} captured with <b>${escapeHtml(setupName(was))}</b>, but sequence ${escapeHtml(colour.sequence)} now uses <b>${escapeHtml(setupName(colour))}</b>, so the match was made on a different-looking picture. ` +
-            `Capture the ${stale.length === 2 ? 'source and target' : stale[0]} again${stale.length === 2 ? '' : ' (and check the other frame looks right)'}, then press <b>Apply</b>.</p>`,
+            `Capture the ${stale.length === 2 ? 'source and target' : stale[0]} again${stale.length === 2 ? '' : ' (and check the other frame looks right)'}, then press <b>Apply</b>.</p>` +
+            this.recaptureRow(),
           'warn',
         )
         return
@@ -2060,91 +2252,187 @@ Captured in ${setupName(colour)} colour management` : ''}`
       }
       // The effect's LUT button browses this folder (native lut_engine.cpp lutFolder).
       await files.writeText(files.join(files.dataDir(), 'lut-folder.txt'), folder.dir)
-      let effectText = toEmbeddedText(lut, id, this.lutName)
+      let effectText = ''
       // Colour-managed sequence: the effect sees working-space values.
       let calNote: string | null = null
       let calWarn: string | null = null
       // Premiere 27: Color Mode operations after ProMatch (the sequence's, the
       // target's) change what it shows too, so measure through them.
       const target = this.frames.target?.clip ?? null
-      const cmAfter = !!colour && colorModeAfter(colour.colorMode, target)
-      if (colour && (needsCalibration(colour) || cmAfter)) {
-        const key = setupKey(colour) + colorModeKey(colour.colorMode, target)
-        const through = [
-          needsCalibration(colour) ? setupName(colour) : '',
-          activeOps(colour.colorMode).length ? colorModePhrase("the sequence's", activeOps(colour.colorMode)) : '',
-          target && colorModeUnknown(target) ? `${target.name}'s Color Mode Effect` : '',
-          target && activeOps(target.colorModeOps).length ? colorModePhrase(`${target.name}'s`, activeOps(target.colorModeOps)) : '',
-        ].filter(Boolean)
-        const what = through.join(' and ')
-        const saved = await this.calibrations()
-        // Measured afresh after each new target capture (another clip, or
-        // something after the effect may have changed), else reused.
-        // A shaped calibration needs effect build 21+ to show its pattern and read its LUT.
-        const build = await this.effectBuild()
-        // And one measured evenly that a closer look would improve is measured again (made before build 21).
-        const usable = (c: Calibration | undefined) =>
-          !c ? null : c.shape ? ((build ?? 0) >= 21 ? c : null) : (build ?? 0) >= 21 && chooseShape(c) ? null : c
-        let cal: Calibration | null = this.recalibrate ? null : usable(saved[key])
-        if (!cal) {
-          // The pattern goes where the clip at the playhead shows on screen.
-          let geometry: ClipGeometry | null = null
-          let place: ProbePlacement | undefined
-          let placeError: Error | null = null
-          try {
-            geometry = await host.clipGeometry(id)
-            place = probePlacement(geometry)
-          } catch (e) {
-            if (geometry) placeError = e as Error
-            else log(`Could not read where the clip sits in the frame (${(e as Error).message}); showing the test pattern over its whole frame.`, 'warn')
+      const build = await this.effectBuild()
+      /*
+       * The colour setup above is the saved project's (UXP build). Once the
+       * effect is on a clip, effect build 24+ reports the working space and
+       * tone mapping as Premiere has them now (core/live.ts), so the first
+       * time this Apply puts it there, that report is checked, and when it
+       * says otherwise (a change not saved, a file that couldn't be read)
+       * everything below is decided again for what Premiere reports.
+       */
+      let liveNote: string | null = null
+      let checked = (build ?? 0) < 24
+      const took = (was: LiveColour, fix: { colour: LiveColour; changed: boolean }): LiveColour => {
+        const now = fix.colour
+        if (!fix.changed) {
+          if (was.readError || was.stale) {
+            log(`Premiere reports ${now.sequence} as ${setupName(now)}, which is what was assumed.`)
+            colourWarn = null
           }
-          // Puts the effect on the clips too, showing the pattern for now.
-          const probe = await host.applyMatch(id, probeText(PROBE_N, place))
-          if (!probe.missingEffect) {
-            log(`Calibrating for ${what} (sequence ${colour.sequence}): reading the test pattern…`)
-            if (geometry && place) log(`  ${describePlacement(geometry, place)}`)
+          return now
+        }
+        const file = was.readError ? "the saved project couldn't be read" : was.stale && !was.live ? "it isn't in the saved project yet" : now.saved ? `the saved project says ${setupName(now.saved)}` : ''
+        log(`Premiere reports ${now.sequence} as ${setupName(now)}${file ? `; ${file}` : ''}${was.live ? `; it was ${setupName(was)} when ProMatch last looked` : ''}. Applying for what Premiere reports.`, 'warn')
+        colourWarn = null
+        const tagged = ROLES.filter((role) => this.frames[role]?.colour && setupKey(this.frames[role]!.colour!) !== setupKey(now))
+        if (was.live) {
+          // The frames were tagged from an earlier report: the setup did change since.
+          liveNote =
+            `Premiere now reports sequence ${escapeHtml(now.sequence)} as <b>${escapeHtml(setupName(now))}</b>; it was <b>${escapeHtml(setupName(was))}</b> when the frames were captured, so the match was made on a different-looking picture. ` +
+            `It was applied for the new setup: capture the source and target again, then press <b>Apply</b>${this.canRecapture() ? ' (<b>Recapture both and apply</b> below does both)' : ''}.`
+        } else {
+          // Tagged from the file, which wasn't up to date then either as far as anyone knows.
+          for (const role of tagged) this.frames[role]!.colour = now
+          if (tagged.length) this.scheduleSave()
+          liveNote =
+            `Premiere reports sequence ${escapeHtml(now.sequence)} as <b>${escapeHtml(setupName(now))}</b>` +
+            (was.readError
+              ? `, and the saved project couldn't be read (${escapeHtml(was.readError)})`
+              : now.saved
+                ? `, but the saved project says <b>${escapeHtml(setupName(now.saved))}</b>: it hasn't been saved since that changed`
+                : '') +
+            `. The match was applied for what Premiere reports. If you changed the sequence's colour settings after capturing the frames, capture both again${this.canRecapture() ? ' (<b>Recapture both and apply</b> below)' : ''}. ` +
+            'Save the project so ProMatch can read the rest of its colour settings as they are.'
+        }
+        return now
+      }
+      let r: host.ApplyResult
+      for (;;) {
+        effectText = toEmbeddedText(lut, id, this.lutName)
+        calNote = null
+        calWarn = null
+        const cmAfter = !!colour && colorModeAfter(colour.colorMode, target)
+        if (colour && (needsCalibration(colour) || cmAfter)) {
+          const key = setupKey(colour) + colorModeKey(colour.colorMode, target)
+          const through = [
+            needsCalibration(colour) ? setupName(colour) : '',
+            activeOps(colour.colorMode).length ? colorModePhrase("the sequence's", activeOps(colour.colorMode)) : '',
+            target && colorModeUnknown(target) ? `${target.name}'s Color Mode Effect` : '',
+            target && activeOps(target.colorModeOps).length ? colorModePhrase(`${target.name}'s`, activeOps(target.colorModeOps)) : '',
+          ].filter(Boolean)
+          const what = through.join(' and ')
+          const saved = await this.calibrations()
+          // Measured afresh after each new target capture (another clip, or
+          // something after the effect may have changed), else reused.
+          // A shaped calibration needs effect build 21+ to show its pattern and read its LUT.
+          // And one measured evenly that a closer look would improve is measured again (made before build 21).
+          const usable = (c: Calibration | undefined) =>
+            !c ? null : c.shape ? ((build ?? 0) >= 21 ? c : null) : (build ?? 0) >= 21 && chooseShape(c) ? null : c
+          let cal: Calibration | null = this.recalibrate ? null : usable(saved[key])
+          if (!cal) {
+            // The pattern goes where the clip at the playhead shows on screen.
+            let geometry: ClipGeometry | null = null
+            let place: ProbePlacement | undefined
+            let placeError: Error | null = null
             try {
-              if (placeError) throw placeError
-              cal = await this.calibrate(id, geometry, place)
-              // Something after ProMatch squeezes the picture: measure again where it changes (build 21+).
-              const shape = (build ?? 0) >= 21 ? chooseShape(cal) : null
-              if (shape) {
-                log(`  The picture after ProMatch only changes over working values ${shape.lo[0].toFixed(3)}–${shape.hi[0].toFixed(3)}: measuring that part more closely…`)
-                await host.applyMatch(id, probeText(PROBE_N, this.patternPlace, shape))
-                try {
-                  cal = { ...(await this.readPattern(id, this.patternPlace, false)), shape }
-                } catch (e) {
-                  log(`  Couldn't measure it more closely (${(e as Error).message}); using the first measurement.`, 'warn')
-                }
-              }
-              saved[key] = cal
-              await files.writeTextAtomic(files.join(files.dataDir(), 'calibration.json'), JSON.stringify(saved))
-              this.recalibrate = false
-              log(`Calibrated for ${what}: pattern read ${(cal.fit * 100).toFixed(1)}% consistent${cal.flipped ? ' (upside down)' : ''}.`)
+              geometry = await host.clipGeometry(id)
+              place = probePlacement(geometry)
             } catch (e) {
-              log(`Calibration failed: ${(e as Error).message}`, 'error')
-              // Any earlier one the effect can use, even if a closer look would have been better.
-              const earlier = saved[key]
-              cal = earlier && (!earlier.shape || (build ?? 0) >= 21) ? earlier : null
-              calWarn = cal
-                ? `Could not calibrate afresh (${escapeHtml((e as Error).message)}), so the calibration measured earlier for ${escapeHtml(what)} was used.`
-                : `Could not calibrate for ${escapeHtml(what)}: ${escapeHtml((e as Error).message)}. The match was applied as for Rec.709, so it will look wrong in this sequence until it is calibrated: fix that and press <b>Apply</b> again.`
+              if (geometry) placeError = e as Error
+              else log(`Could not read where the clip sits in the frame (${(e as Error).message}); showing the test pattern over its whole frame.`, 'warn')
+            }
+            // Puts the effect on the clips too, showing the pattern for now.
+            const since = Date.now()
+            const probe = await host.applyMatch(id, probeText(PROBE_N, place))
+            if (!probe.missingEffect && !checked) {
+              // Before measuring: is this the setup Premiere has? If not, decide again for that one.
+              checked = true
+              const fix = await this.liveCorrection(probe.link, since, colour)
+              if (fix) {
+                colour = took(colour, fix)
+                if (fix.changed) continue
+              }
+            }
+            if (!probe.missingEffect) {
+              log(`Calibrating for ${what} (sequence ${colour.sequence}): reading the test pattern…`)
+              if (geometry && place) log(`  ${describePlacement(geometry, place)}`)
+              try {
+                if (placeError) throw placeError
+                cal = await this.calibrate(id, geometry, place)
+                // Something after ProMatch squeezes the picture: measure again where it changes (build 21+).
+                const shape = (build ?? 0) >= 21 ? chooseShape(cal) : null
+                if (shape) {
+                  log(`  The picture after ProMatch only changes over working values ${shape.lo[0].toFixed(3)}–${shape.hi[0].toFixed(3)}: measuring that part more closely…`)
+                  await host.applyMatch(id, probeText(PROBE_N, this.patternPlace, shape))
+                  try {
+                    cal = { ...(await this.readPattern(id, this.patternPlace, false)), shape }
+                  } catch (e) {
+                    log(`  Couldn't measure it more closely (${(e as Error).message}); using the first measurement.`, 'warn')
+                  }
+                }
+                saved[key] = cal
+                await files.writeTextAtomic(files.join(files.dataDir(), 'calibration.json'), JSON.stringify(saved))
+                this.recalibrate = false
+                log(`Calibrated for ${what}: pattern read ${(cal.fit * 100).toFixed(1)}% consistent${cal.flipped ? ' (upside down)' : ''}.`)
+              } catch (e) {
+                log(`Calibration failed: ${(e as Error).message}`, 'error')
+                // Any earlier one the effect can use, even if a closer look would have been better.
+                const earlier = saved[key]
+                cal = earlier && (!earlier.shape || (build ?? 0) >= 21) ? earlier : null
+                calWarn = cal
+                  ? `Could not calibrate afresh (${escapeHtml((e as Error).message)}), so the calibration measured earlier for ${escapeHtml(what)} was used.`
+                  : `Could not calibrate for ${escapeHtml(what)}: ${escapeHtml((e as Error).message)}. The match was applied as for Rec.709, so it will look wrong in this sequence until it is calibrated: fix that and press <b>Apply</b> again.`
+              }
             }
           }
+          if (cal && isIdentity(cal)) {
+            // Premiere shows the effect's output as it is: the plain LUT is exact.
+            log(`${what}: the effect sees the picture as displayed, so the LUT is applied as is.`)
+            cal = null
+          }
+          if (cal) {
+            const t0 = performance.now()
+            effectText = toEmbeddedText(workingLut(cal, (c) => applyModel(this.model, c), this.lutSize), id, this.lutName)
+            calNote = `Calibrated for <b>${escapeHtml(what)}</b>.`
+            log(`Working-space LUT for ${colour.working.name} baked in ${Math.round(performance.now() - t0)} ms.`)
+          }
         }
-        if (cal && isIdentity(cal)) {
-          // Premiere shows the effect's output as it is: the plain LUT is exact.
-          log(`${what}: the effect sees the picture as displayed, so the LUT is applied as is.`)
-          cal = null
+        const since = Date.now()
+        r = await host.applyMatch(id, effectText)
+        if (!checked && colour && !r.missingEffect) {
+          checked = true
+          const fix = await this.liveCorrection(r.link, since, colour)
+          if (fix) {
+            /*
+             * The frames may show the picture as it was under another setup
+             * (certainly, when they were tagged from an earlier report; when
+             * from the file, nobody knows which it had at capture). Capturing
+             * them again settles it: the match is made from the picture as
+             * Premiere shows it now.
+             */
+            if (fix.changed && !again && this.canRecapture()) {
+              const now = fix.colour
+              const file = colour.readError ? "the saved project couldn't be read" : colour.live ? `it was ${setupName(colour)} when the frames were captured` : now.saved ? `the saved project says ${setupName(now.saved)}` : ''
+              log(`Premiere reports ${now.sequence} as ${setupName(now)}${file ? `; ${file}` : ''}. Capturing both frames again where they were, with their points.`, 'warn')
+              if (await this.recaptureFrames())
+                return await this.apply({
+                  note:
+                    `Premiere reports sequence ${escapeHtml(now.sequence)} as <b>${escapeHtml(setupName(now))}</b>` +
+                    (colour.readError
+                      ? `, and the saved project couldn't be read (${escapeHtml(colour.readError)})`
+                      : colour.live
+                        ? `; it was <b>${escapeHtml(setupName(colour))}</b> when the frames were captured`
+                        : now.saved
+                          ? `, but the saved project says <b>${escapeHtml(setupName(now.saved))}</b>: it hasn't been saved since that changed`
+                          : '') +
+                    '. ProMatch captured both frames again where they were, kept the points, and applied the match made from those.' +
+                    (colour.live ? '' : ' Save the project so ProMatch can read the rest of its colour settings as they are.'),
+                })
+            }
+            colour = took(colour, fix)
+            if (fix.changed) continue
+          }
         }
-        if (cal) {
-          const t0 = performance.now()
-          effectText = toEmbeddedText(workingLut(cal, (c) => applyModel(this.model, c), this.lutSize), id, this.lutName)
-          calNote = `Calibrated for <b>${escapeHtml(what)}</b>.`
-          log(`Working-space LUT for ${colour.working.name} baked in ${Math.round(performance.now() - t0)} ms.`)
-        }
+        break
       }
-      const r = await host.applyMatch(id, effectText)
       // Reselecting makes Effect Controls show the LUT's new name, but only
       // once Premiere has taken the change in: straight after, nothing
       // happens; 0.6 s later it relabels (tested).
@@ -2160,6 +2448,9 @@ Captured in ${setupName(colour)} colour management` : ''}`
       log(`Applied match ${this.matchId}${r.revision === null || r.revision === undefined ? '' : ` rev ${r.revision}`}${r.clips.every((c) => c.embedded) ? ' (LUT stored in the effect)' : ''} to ${r.clips.length} clip(s): ${r.clips.map((c) => c.name).join(', ')}` +
         (r.failed?.length ? `; could not reach: ${r.failed.join(', ')}` : ''))
       const warnings: string[] = []
+      if (colourWarn) warnings.push(colourWarn)
+      if (liveNote) warnings.push(liveNote)
+      if (again?.note) warnings.push(again.note)
       if (calWarn) warnings.push(calWarn)
       // UXP: linked, the effect copies the LUT in itself (checked below).
       const loose = r.clips.filter((c) => !c.embedded && !c.linked)
@@ -2192,7 +2483,7 @@ Captured in ${setupName(colour)} colour management` : ''}`
           (this.frames.target?.clip?.multicam
             ? `<p class="small"><b>Multicam:</b> apply to the angle's clip inside the multicam <i>source</i> sequence, so every cut to that camera inherits it.</p>`
             : '') +
-          `<div class="button-row"><button data-r="reveal">Show in ${files.fileManager}</button><button data-r="copy">Copy path</button></div>`,
+          `<div class="button-row">${liveNote && this.canRecapture() ? RECAPTURE_BUTTON : ''}<button data-r="reveal">Show in ${files.fileManager}</button><button data-r="copy">Copy path</button></div>`,
         warnings.length ? 'warn' : 'ok',
       )
       this.renderProgress()
@@ -2254,8 +2545,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
       const used = new Set(await host.linksInUse())
       let removed = 0
       for (const p of candidates) {
-        if (used.has(Number(/(\d+)\.pmlut$/.exec(p)![1]))) continue
+        const link = Number(/(\d+)\.pmlut$/.exec(p)![1])
+        if (used.has(link)) continue
         await files.remove(p)
+        // And what the effect reported for it (core/live.ts).
+        await files.remove(files.join(files.dataDir(), 'live', `${link}.json`)).catch(() => {})
         removed++
       }
       if (removed) log(`Removed ${removed} old link file(s) of this match that no clip uses any more.`)
@@ -2276,18 +2570,52 @@ Captured in ${setupName(colour)} colour management` : ''}`
     if (!names.length) return
     const to = await files.ensureDir(files.join(files.dataDir(), 'links'))
     let copied = 0
+    const replaced: number[] = []
     for (const name of names) {
+      const src = files.join(from, name)
       const dst = files.join(to, name)
-      if (await files.exists(dst)) continue
       try {
-        await files.copyFile(files.join(from, name), dst)
-        copied++
+        const there = await files.stat(dst)
+        if (!there) {
+          await files.copyFile(src, dst)
+          copied++
+          continue
+        }
+        // A file with this number is here already. Link numbers are drawn
+        // per computer (premiere.ts writeLink), so a project made elsewhere
+        // can bring a number that another project's match has here, and its
+        // clip would show that match. The open project's file wins. Each pair
+        // is compared once while neither file changes: this runs on every focus.
+        const mine = await files.stat(src)
+        if (!mine) continue
+        const stamp = `${mine.size}:${mine.mtimeMs}:${there.size}:${there.mtimeMs}`
+        if (this.linksChecked.get(src) === stamp) continue
+        if (mine.size === there.size && (await files.readText(src)) === (await files.readText(dst))) {
+          this.linksChecked.set(src, stamp)
+          continue
+        }
+        // Through a temp file: the effect may be reading the old one.
+        await files.copyFile(src, `${dst}.tmp`)
+        await files.rename(`${dst}.tmp`, dst)
+        replaced.push(Number(name.replace('.pmlut', '')))
       } catch (e) {
         log(`Could not copy the link ${name} from this project: ${(e as Error).message}`, 'warn')
       }
     }
     if (copied) log(`Copied ${copied} link file(s) from this project's ProMatch LUTs\\Links, so its clips show their matches on this computer.`)
+    if (replaced.length) {
+      // The plugin remembers each link's match ID: these have another now.
+      void host.linksReplaced(replaced).catch(() => {})
+      log(
+        `Link ${replaced.join(', ')}: this computer had another match under ${replaced.length === 1 ? 'that number' : 'those numbers'} (from another project), so this project's clips showed the wrong one. ` +
+          "This project's file is in place now, and the other project gets its own back when ProMatch opens it. Pressing Apply on either match gives it a number of its own for good.",
+        'warn',
+      )
+    }
   }
+
+  /** Link files already compared with this computer's (syncLinks): the project's copy, and both files' sizes and times then. */
+  private linksChecked = new Map<string, string>()
 
   private showLumetriSteps(p: string, withProject: boolean, intro: string): void {
     copyText(p)
@@ -2324,6 +2652,11 @@ Captured in ${setupName(colour)} colour management` : ''}`
     this.renderProgress()
   }
 
+  /** The Recapture button on a line of its own, for a result card; '' when the frames can't be captured again by ProMatch. */
+  private recaptureRow(): string {
+    return this.canRecapture() ? `<div class="button-row">${RECAPTURE_BUTTON}</div>` : ''
+  }
+
   private showResult(html: string, tone: 'ok' | 'warn' = 'ok'): void {
     const box = $('#export-result')
     box.innerHTML = `${html}<button class="close" title="Dismiss">✕</button>`
@@ -2331,6 +2664,10 @@ Captured in ${setupName(colour)} colour management` : ''}`
     box.hidden = false
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     box.querySelector('.close')?.addEventListener('click', () => (box.hidden = true))
+    box.querySelector('[data-r="recapture"]')?.addEventListener('click', (e) => {
+      ;(e.currentTarget as HTMLButtonElement).disabled = true
+      void this.recapture()
+    })
     box.querySelector('[data-r="reveal"]')?.addEventListener('click', () => this.lastExport && files.reveal(this.lastExport))
     box.querySelector('[data-r="copy"]')?.addEventListener('click', () => {
       if (this.lastExport) copyText(this.lastExport)

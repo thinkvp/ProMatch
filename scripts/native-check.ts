@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type Lut3D, applyLutToPixels, bakeLut, parseCube, quantiseShape, toEmbeddedText } from '../src/core/lut.ts'
+import { type Lut3D, applyLutToPixels, bakeLut, parseCube, quantiseShape, toCube, toEmbeddedText } from '../src/core/lut.ts'
 import { readPng } from './png.ts'
 import { dataDir } from './data-dir.ts'
 
@@ -120,3 +120,27 @@ const shapedPath = join(dir, 'shaped.txt')
 const shape = quantiseShape({ lo: [0.0625, 0.0625, 0.0625], hi: [0.5625, 0.5625, 0.5625], p: [2.75, 2.75, 2.75] })
 writeFileSync(shapedPath, toEmbeddedText(bakeLut(17, (w) => w, shape), 4243, 'shaped'))
 console.log('shaped domain, in the effect:', execFileSync(tool, ['--shaper', shapedPath], { encoding: 'utf8' }).trim().replace(/\n/g, ' '))
+
+// Every length of name, with a short and a long match ID: the effect reads the
+// header's fields from the text itself. Builds before 22 looked at its first
+// 96 characters, and scrambled the LUT when that cut fell inside the last
+// number (encoded names of 57 to 65 characters).
+const small = bakeLut(9, (c) => [c[0] * 1.0234567, c[1] * 1.0234567 - 0.0123, c[2]])
+const smallCube = join(dir, 'small.cube')
+writeFileSync(smallCube, toCube(small, 'small'))
+const scrambled: string[] = []
+for (const id of [7, 1234567]) {
+  for (let n = 1; n <= 130; n++) {
+    writeFileSync(embeddedPath, toEmbeddedText(small, id, 'N'.repeat(n)))
+    let out = ''
+    try {
+      out = execFileSync(tool, ['--embedded', smallCube, embeddedPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (e) {
+      out = String((e as { stdout?: string }).stdout ?? '')
+    }
+    const m = /"maxDiff255":([\d.]+)/.exec(out)
+    if (!m || Number(m[1]) >= 0.01) scrambled.push(`${n} (id ${id}: ${m ? m[1] : 'not decoded'})`)
+  }
+}
+console.log(scrambled.length ? `FAIL name lengths the effect decodes wrongly: ${scrambled.join(', ')}` : 'every name length from 1 to 130 decodes in the effect')
+if (scrambled.length) process.exitCode = 1

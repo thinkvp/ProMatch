@@ -104,7 +104,9 @@ so as the hint, in red, until it's captured again (`notSaved`): without its medi
 
 The same reader gives each clip's Lumetri Color LUTs (Input LUT and Creative ▸ Look), from the
 base64 `<Lumetri>` settings in the effect's first parameter: `<LUT>"C:\…\x.cube"</LUT>`, `""` when
-none. The "still log" check counts any effect as a conversion except a Lumetri known to have no
+none. Premiere writes settings that several Lumetris share once and gives the others only a
+`BinaryHash` to them (clips cut from one graded clip: 532 of 541 Lumetris in one real project,
+27.0), so the reader follows the hash; before 0.4.105 those read as having no LUT. The "still log" check counts any effect as a conversion except a Lumetri known to have no
 LUT, so log media with an empty Lumetri on one side and a LUT on the other is caught. The LUTs
 are used only while the clip has as many Lumetris as when last saved.
 
@@ -128,6 +130,127 @@ tried and rolled back (2026-11-29): in Premiere 27.0 `ProjectEvent.DIRTY` reache
 when listened for on the project (`EventManager.addEventListener(project, …)`), fires on every
 change and once after a save, and ProMatch's own captures fire it too; a tracker built on that
 didn't work in use.
+
+### Live colour from the effect (effect build 24)
+
+The native effect can ask Premiere for the sequence's colour settings as they are now, without a
+save (found in the sibling project Gloometri, Premiere 27.0, 2026-12-01). The panel uses that to
+check what it read from the saved project, for the two things the effect can see: the working
+colour space and auto tone mapping. Everything else still comes from the file.
+
+**The record.** The GPU filter (`LogLive` in `ProMatch_GPU.cpp`, `native/src/live_colour.h`)
+writes `<data>/live/<link>.json` for a clip whose Link is set: when Premiere makes the filter
+instance, and while the clip renders, whenever it says something new and otherwise once a second
+at most. So its `at` (ms since 1970) says how recently the clip rendered. The format is at the top
+of `src/core/live.ts`. `working.name` is the media node's `SequenceColorSpace`, which names the
+working space as the project file does, so a setup read live has the same key as the same setup
+read from the file and finds its stored calibration.
+
+**The panel** (`src/core/live.ts`; `sequenceColour`, `liveRecord`, `liveCorrection` in `app.ts`):
+
+- **Apply.** The first time an Apply puts the effect on the clips (the test pattern, or the LUT
+  when nothing needs calibrating), it waits up to 1.5 s for that link's record (0.4 s after a wait
+  that ran out) and compares. Agreeing: nothing changes, and a project that couldn't be read is no
+  longer a warning. Differing: the Log and the result say what Premiere reports and what the file
+  says, the calibration is decided again for what Premiere reports, and frames tagged with the
+  file's setup are retagged (the file was presumably as stale when they were captured; the result
+  says to capture again if the setting changed after).
+- **Capturing a clip that already carries ProMatch.** The capture renders it, so its record is
+  fresh; the frame is tagged with what it says.
+- **Until the next save,** the last report for a sequence is kept (`liveSeen`) and corrects the
+  file's setup for that sequence in later captures and Applies. A project file newer than the
+  report takes over again.
+- A record is only trusted for the clip just rendered (written since the capture or Apply began,
+  less 1.5 s): another clip's record may predate a change the clip hasn't rendered under.
+
+Nothing comes back, and the panel carries on with the file as before, when the effect is older
+than build 24, when Premiere renders in software only (no GPU filter), or when the clip isn't
+what the Program Monitor is showing. Source clips, and a target before its first Apply, have no
+effect and so no record: the first Apply in a sequence is where a stale file is caught.
+
+First run in Premiere (27.0, Windows, CUDA, 2026-12-02, panel 0.4.102): with the sequence changed
+to ACEScct and not saved, Apply read the file as Rec. 709, applied, got the effect's report within
+the same second, said so in the Log, calibrated for ACEScct and applied again (three link numbers
+in all: the first apply, the pattern, the final one). The source and target captured afterwards
+were both tagged ACEScct with `live` set and the file's Rec. 709 kept in `saved`.
+
+Still to run: the re-capture path by itself (in that run Apply had already taken the report, so
+the capture agreed with it and logged nothing; change the working space again without saving and
+capture the target to see its Log line), and a save taking over from the remembered report.
+
+**Capturing again.** A capture that shows what the frame already does (`sameShot`: the same label,
+so clip and timecode, the same track and the same framing) keeps the points and the match ID, so
+the next Apply updates the clips using that match. Captures record where they were taken
+(`clip.at`, sequence ticks). `PM_captureFrame` with `at`, `track` and `name` takes that frame
+again: it moves the playhead there (`setPlayerPosition`), checks Premiere reports it there within
+a millisecond, captures that track's clip, and puts the playhead back. Moving the playhead, rather
+than exporting at another time, keeps the export the one every capture has used.
+
+Apply uses it (`recaptureFrames`, target first so its effect's report tags the source too) in the
+two places it finds the frames and the sequence disagree: before applying, when the frames' setup
+isn't the one read now ("Colour management changed"), and after the first apply, when the
+effect's report corrects the setup. In the second, frames tagged from the file may or may not
+show the picture under the reported setup (nobody knows which the sequence had at capture);
+capturing again settles it. Apply then starts over once with the new frames and says what it did
+in the result. When a capture fails, or a frame has no `clip.at` (opened from a file, captured
+before 0.4.103), it does what it did before: the card, or the retagged frames and the note, now
+with a **Recapture both and apply** button.
+
+Run in Premiere (27.0, Windows, CUDA, 2026-12-03, panel 0.4.106), the first of the two places: the
+file said ACEScct, the sequence had been changed to Rec. 709 and not saved. The source (no effect
+on it) was tagged ACEScct from the file; the target, with ProMatch on it from an earlier match,
+Rec. 709 from the effect's report, with the capture's Log line saying so (the re-capture path
+"still to run" above). Apply found the source's setup wasn't the sequence's, captured the target
+(1 s) and the source (2 s) again, kept the 20 points on each, and applied; a second Apply updated
+the same match. A later Apply, after a save and a change back to ACEScct, ended with both frames
+tagged ACEScct, a calibration and the same match ID (from the files; its Log wasn't kept).
+`setPlayerPosition` was called and Premiere reported the playhead there, but both frames were at
+the timecode the playhead was probably already on, so a playhead that really has to move and come
+back is still to see; so is the second place (a target with no ProMatch on it yet, an unsaved
+change, Apply).
+
+**The probe (build 23).** While a file named `live-colour` (empty, no extension) exists in the
+data folder, the effect's GPU filter also writes two lines to `effect.log` for each clip that
+carries ProMatch, each distinct line once:
+
+- `live seq <init|render> link=<n> timeline=<id> working: ...`: the working colour space's ID, its
+  type (SEI codes, ICC, predefined, undefined), the codes (primaries, transfer, matrix, range,
+  scene- or display-referred) or the error asking for them, the name in its ICC profile when it
+  has one, then `autoToneMap`, `sdrGamma` (240, 220 or 196), `graphicsWhite` and
+  `lutInterpolation`.
+- `live clip <init|render> link=<n> owner=... name="..." input0=... stream="..." sequence="..."
+  inputLut="..."`: the clip that owns the effect and, from its media node, `StreamColorSpace`,
+  `SequenceColorSpace` and `StreamInputLUTID`, with how each string arrived (`utf16` or `bytes`).
+
+`init` is read when Premiere makes the filter instance, `render` when a frame is drawn (twice a
+second at most), so a setting that changes under an existing instance shows as a new `render`
+line without a new `init` line. Software-only rendering has no GPU filter and writes nothing.
+Delete the file to stop.
+
+First run (Premiere 27.0, Windows, CUDA, 2026-12-02; one S-Log3 clip, `ProMatch Test_Pr27`,
+nothing saved between the changes):
+
+| Question | Result |
+|---|---|
+| ACEScct working space: codes, a name, or only an ID? | **Both.** Type SEI, `primaries=1001 transfer=900`, full, RGB, scene-referred; neither code is in `PrSDKColorSEICodes.h`, so the codes alone don't name it. The ICC equivalent's description is `ACEScct`, and the media node's `SequenceColorSpace` says `{"colorProfileName":"ACEScct"}` |
+| Rec. 709 working space | Type SEI, `primaries=1 transfer=1`, full, RGB, display-referred; ICC name `Rec.709 Gamma 2.4`; `SequenceColorSpace` `BT.709 RGB Full` |
+| A change without a save | **Seen at once.** Each change (working space, tone mapping, the clip's override) came with a new filter instance: every new value appeared in an `init` line first, never only in a `render` line. Reading in `Initialize` is enough |
+| Auto tone mapping | `autoToneMap` went 0 to 1 with the setting. Not isolated: it changed in the same step as the working space, so whether the toggle alone makes a new instance isn't shown |
+| A clip's colour space set by hand | `stream` gives **the override** (`BT.709 RGB Full` in place of `1012,1001,1,Full,YCC,10-bit,Scene-Referred`), with nothing to tell it from a detected space. Back to the detected one when the override is removed |
+| Strings | UTF-8 bytes on Windows (the SDK header's promise), not UTF-16 |
+| Timeline ID | Not stable: one sequence was reported under nine IDs in a minute (78736, 80578, 80579, ...). It can't key anything; the Link number can |
+| Other values | `sdrGamma=240`, `graphicsWhite=203`, `lutInterpolation=0` throughout |
+
+The calls made on Premiere's render threads caused no trouble in this run.
+
+Still to answer: a second wide-gamut working space (Rec. 2020, or a wide-gamut linear one); a clip
+with an input LUT; tone mapping toggled on its own; and a Mac (the same lines, and whether strings
+arrive as `utf16` or `bytes`).
+
+Limits already known: only clips that carry the effect are seen (the target, after Apply; not the
+source, nor the target before Apply); "Color manage log media", gamut compression, Scale to Frame
+and Lumetri's LUTs have no property here, so the saved project stays the source for those; and the
+CPU effect is built against the After Effects SDK and doesn't include this reader.
 
 ### Premiere 27 Color Mode
 
@@ -212,6 +335,12 @@ Limits:
 - One link file is written per Apply (about 290 KB). After a UXP Apply the panel deletes this
   match's link files over a day old that no clip in any sequence uses (`pruneLinks`, plugin
   `PM_linksInUse`). Tested in Premiere: two such files went, the current and other matches' stayed.
+- Link numbers are drawn per computer (1 to 9,999,998, free in that computer's data folder), so a
+  project made elsewhere can bring a number another project's match has here. `syncLinks`
+  compares each of the project's link files with the data folder's (once, while neither changes),
+  puts the open project's in place when they differ, warns in the Log and has the plugin forget
+  that link's match ID (`PM_linksReplaced`). The other project gets its file back when the panel
+  next opens it; an Apply on either match draws a fresh number. Not yet tested in Premiere.
 
 Re-run U4 on each Premiere release as well: if Adobe adds arbitrary-data parameters to UXP, none
 of this is needed.

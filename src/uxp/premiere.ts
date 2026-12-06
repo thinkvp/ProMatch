@@ -8,11 +8,9 @@
  * U4). Never touch it here, not even to read it. PM_applyMatch goes through
  * the effect's numeric Link instead (build 13+, lut_engine.h linked LUTs).
  *
- * What UXP can't do yet is said plainly by the call rather than faked:
- *   - calibration (no clip geometry or pattern capture yet): PM_clipGeometry
- *     and PM_captureFrame `pattern`;
- *   - fitting the whole clip into the frame for a capture (QE's Scale to
- *     Frame Size has no UXP getter): captures show the clip as framed.
+ * What Premiere's UXP API has no getter for (the working colour space, a
+ * media file's colour space, Scale to Frame Size, a Lumetri's LUTs) the panel
+ * reads from the saved project and sends along (`saved`, core/prproj.ts).
  *
  * Script objects can go stale across awaits (U4: "The script object is no
  * longer valid"), so actions are built from a fresh component chain in one
@@ -489,18 +487,24 @@ async function matchIdOfLink(link: number): Promise<number> {
   if (!(link > 0)) return 0
   const known = linkIds.get(link)
   if (known !== undefined) return known
-  let id = 0
   try {
     const dir = await linksDir()
     const sep = dir.includes('/') ? '/' : '\\'
     const head = String(await fileOps.readText(`${dir}${sep}${link}.pmlut`)).slice(0, 40)
     const m = /^PMLUT[23] (\d+) /.exec(head)
-    id = m ? Number(m[1]) : 0
+    const id = m ? Number(m[1]) : 0
+    linkIds.set(link, id)
+    return id
   } catch {
-    id = 0
+    // No file (yet): not remembered, since the panel may still bring it over
+    // from beside the project (app.ts syncLinks), and Apply must then find the clip.
+    return 0
   }
-  linkIds.set(link, id)
-  return id
+}
+
+/** The panel replaced link files (app.ts syncLinks): read their match IDs again. */
+function forgetLinkIds(links: number[]): void {
+  for (const link of links) linkIds.delete(Math.round(Number(link)))
 }
 
 /**
@@ -681,16 +685,49 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
    * above it hidden, its own track shown and its ProMatch Amounts at 0 for
    * the export, all put back after it.
    */
-  async PM_captureFrame(a: { path: string; raw?: boolean; pattern?: number; saved?: Saved[] }) {
+  async PM_captureFrame(a: { path: string; raw?: boolean; pattern?: number; saved?: Saved[]; at?: number; track?: number; name?: string; sequence?: string }) {
     const { project, seq } = await context()
     if (a.pattern) return capturePattern(seq, a.path, Math.round(Number(a.pattern)))
+    /*
+     * A frame captured before, again (`at`: its sequence ticks then, `track`
+     * and `name`: its clip): the playhead goes there for the capture and comes
+     * back after it, so the export is the one every capture uses, at the
+     * playhead. That Premiere took the playhead there is checked, not assumed.
+     */
+    if (a.at !== undefined) {
+      if (a.sequence && String(seq.name) !== a.sequence) throw new Error(`The frame was captured in sequence ${a.sequence}: open it in the Timeline first.`)
+      const want = Math.round(Number(a.at))
+      const back = ticksOf(await seq.getPlayerPosition())
+      try {
+        await seq.setPlayerPosition(tickTime(want))
+        const t0 = Date.now()
+        // Within a millisecond (254016000 ticks): the same frame at any frame rate.
+        while (Math.abs(ticksOf(await seq.getPlayerPosition()) - want) > 254016000) {
+          if (Date.now() - t0 > 2000) throw new Error("Premiere didn't move the playhead to where the frame was captured.")
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        return await premiereOps.PM_captureFrame({ ...a, at: undefined })
+      } finally {
+        try {
+          await seq.setPlayerPosition(tickTime(back))
+        } catch {
+          // The playhead stays on the captured frame.
+        }
+      }
+    }
     const time = await seq.getPlayerPosition()
     const pos = ticksOf(time)
     const size = await seq.getFrameSize()
     const width = Math.round(Number(size.width))
     const height = Math.round(Number(size.height))
     const tracks = await videoTracks(seq)
-    const pick = a.raw ? await cameraClip(tracks, pos) : await topClip(tracks, pos)
+    let pick: Clip | null
+    if (a.track) {
+      // The clip it was captured from, selected or not.
+      const t = Math.round(Number(a.track)) - 1
+      pick = t >= 0 && t < tracks.count ? await clipAt(await tracks.get(t), pos, t) : null
+      if (!pick || (a.name && pick.name !== a.name)) throw new Error(`${a.name ?? 'The clip'} is no longer on V${t + 1} where the frame was captured.`)
+    } else pick = a.raw ? await cameraClip(tracks, pos) : await topClip(tracks, pos)
     const saved = pick ? await savedFor(a.saved, pick, pos) : null
     const info: Record<string, any> = {
       timecode: await timecode(seq, time),
@@ -699,6 +736,8 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
       height,
       clip: pick ? await clipInfo(pick, pos, saved) : null,
     }
+    // Where it was taken, to take it again there (the `at` above).
+    if (info.clip) info.clip.at = pos
     if (!a.raw || !pick) {
       await exportFrame(seq, time, a.path, width, height)
       return info
@@ -709,6 +748,7 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     let fit: Awaited<ReturnType<typeof fitWhole>> = null
     let fitError: string | null = null
     let keyed = 0
+    let link = 0
     try {
       for (let t = pick.track + 1; t < tracks.count; t++) {
         if (!(await (await tracks.get(t)).isMuted()) && (await clipAt(await tracks.get(t), pos, t))) {
@@ -727,6 +767,9 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
       for (let k = 0; k < chain.getComponentCount(); k++) {
         const comp = chain.getComponentAtIndex(k)
         if (!String(await comp.getMatchName()).includes(EFFECT_MATCH)) continue
+        // Its Link number: the effect reports the sequence's colour setup under it (core/live.ts).
+        const li = paramIndex(comp, 'Link')
+        if (li >= 0 && !link) link = Math.round(Number(plain(await comp.getParam(li).getValueAtTime(tickTime(at))))) || 0
         const pi = paramIndex(comp, 'Amount')
         if (pi < 0) continue
         const amount = comp.getParam(pi)
@@ -772,6 +815,7 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
     clip.hidden = changed.filter((c) => !c.muted).map((c) => c.n)
     clip.shown = changed.length > 0 && changed[changed.length - 1].muted
     clip.bypassed = restore.length
+    if (link > 0) clip.link = link
     if (keyed) clip.keyedMatch = keyed
     if (fit && 'keyframed' in fit) clip.keyframed = true
     else if (fit && 'rect' in fit) clip.whole = { rect: fit.rect, width: fit.width, height: fit.height, reframed: !!fit.saved, turn: fit.turn }
@@ -925,6 +969,12 @@ export const premiereOps: Record<string, (arg?: any) => Promise<unknown>> = {
       }
     }
     return [...used]
+  },
+
+  /** The panel put other files under these link numbers (app.ts syncLinks). */
+  async PM_linksReplaced(a: { links: number[] }) {
+    forgetLinkIds(Array.isArray(a?.links) ? a.links : [])
+    return null
   },
 
   async PM_refreshEffectControls() {

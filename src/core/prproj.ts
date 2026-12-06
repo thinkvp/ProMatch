@@ -140,6 +140,16 @@ const UNTOUCHED: Record<string, Record<string, string>> = {
   'AE.ADBE LUT Transform': { Intensity: '0' },
 }
 
+/*
+ * Their binary parameters and the default, as base64. Color And Contrast has
+ * nine Balance colour wheels (the whole picture and eight tonal zones), each
+ * three doubles, 0, 0.5, 0 at rest (27.0). A parameter that isn't there can't
+ * have been moved; one that can't be read counts as moved.
+ */
+const UNTOUCHED_BINARY: Record<string, Record<string, string>> = {
+  'AE.ADBE Color And Contrast': { Balance: 'AAAAAAAAAAAAAAAAAADgPwAAAAAAAAAA' },
+}
+
 export const LUT_TRANSFORM = 'AE.ADBE LUT Transform'
 const COLOR_MODE = 'AE.ADBE CompoundComponent'
 
@@ -165,7 +175,8 @@ const COLOR_MODE = 'AE.ADBE CompoundComponent'
  *   <ArbVideoComponentParam ObjectID="293"> … <StartKeyframeValue>PEx1bWV0cmk+…   (base64 "<Lumetri>…")
  *
  * and in that Lumetri text each LUT as <LUT>"C:\…\x.cube"</LUT> (Input LUT,
- * then Look; "" when none). An untouched Lumetri has an empty blob. A Color
+ * then Look; "" when none). An untouched Lumetri has an empty blob. The
+ * settings may be there by their hash only (ObjectIndex.binary). A Color
  * Mode Effect (Premiere 27) is a component too: see colorModeOps.
  */
 export function sequenceClipsFromProject(xml: string, guid: string | null, name: string | null = null): SavedClip[] | null {
@@ -271,6 +282,7 @@ function colorModeOps(objects: ObjectIndex, comps: Array<{ id: string; body: str
  * parameter keeps its value as the second field of
  * <StartKeyframe>-91445760000000000,0.,0,…</StartKeyframe> ("0." for 0, "1."
  * for 1, true/false); keyframed ones (IsTimeVarying) never count as default.
+ * Binary parameters (UNTOUCHED_BINARY) are compared whole.
  */
 function untouched(objects: ObjectIndex, body: string, kind: string): boolean {
   const want = UNTOUCHED[kind]
@@ -279,6 +291,16 @@ function untouched(objects: ObjectIndex, body: string, kind: string): boolean {
   for (const p of body.matchAll(/<Param Index="\d+" ObjectRef="(\d+)"/g)) {
     const param = objects.body(p[1]) ?? ''
     const name = tagIn(param, 'Name')
+    const rest = name ? UNTOUCHED_BINARY[kind]?.[name] : undefined
+    if (rest !== undefined) {
+      if (tagIn(param, 'IsTimeVarying') === 'true') return false
+      // Held here, or only named by its hash (ObjectIndex.binary).
+      const value =
+        /<StartKeyframeValue[^>]*[^/]>\s*([^<\s][^<]*)</.exec(param)?.[1] ??
+        objects.binary(/<StartKeyframeValue[^>]*\bBinaryHash="([^"]+)"[^>]*\/>/.exec(param)?.[1] ?? null, rest)
+      if (value?.replace(/\s+/g, '') !== rest) return false
+      continue
+    }
     if (!name || !(name in want)) continue
     if (tagIn(param, 'IsTimeVarying') === 'true') return false
     const raw = tagIn(param, 'StartKeyframe')?.split(',')[1]
@@ -291,11 +313,18 @@ function untouched(objects: ObjectIndex, body: string, kind: string): boolean {
   return Object.keys(want).every((n) => seen.has(n))
 }
 
+/** How the base64 of a Lumetri's settings starts: "<Lumetri". */
+const LUMETRI_START = 'PEx1bWV0cmk'
+
 /** The LUT paths a Lumetri component's settings name (see sequenceClipsFromProject). */
 function lumetriLuts(component: string, objects: ObjectIndex): string[] {
   const out: string[] = []
   for (const p of component.matchAll(/<Param Index="\d+" ObjectRef="(\d+)"/g)) {
-    const value = /<StartKeyframeValue[^>]*>\s*(PEx1bWV0cmk[^<]*)</.exec(objects.body(p[1]) ?? '')?.[1]
+    const param = objects.body(p[1]) ?? ''
+    // Held here, or (a value another parameter in the file has too) only named by its hash.
+    const value =
+      /<StartKeyframeValue[^>]*>\s*(PEx1bWV0cmk[^<]*)</.exec(param)?.[1] ??
+      objects.binary(/<StartKeyframeValue[^>]*\bBinaryHash="([^"]+)"[^>]*\/>/.exec(param)?.[1] ?? null, LUMETRI_START)
     if (!value) continue
     let text: string
     try {
@@ -370,6 +399,35 @@ class ObjectIndex {
     if (!o) return null
     const end = this.xml.indexOf(`</${o.tag}>`, o.start)
     return end < 0 ? null : this.xml.slice(o.start, end)
+  }
+
+  /** Where each hashed binary value's text starts (see `binary`); made on first use. */
+  private hashed: Map<string, number> | null = null
+
+  /**
+   * The base64 text of the binary value with this hash, when it starts with
+   * `prefix`; else null. Premiere writes a binary value that several
+   * parameters share once,
+   *
+   *   <StartKeyframeValue Encoding="base64" BinaryHash="9069…3b25">PEx1bWV0cmk…</StartKeyframeValue>
+   *
+   * and everywhere else only its hash (<StartKeyframeValue Encoding="base64"
+   * BinaryHash="9069…3b25"/>): in a project of 541 Lumetris, 532 of them
+   * (27.0; clips cut from one graded clip all have the same settings).
+   */
+  binary(hash: string | null, prefix: string): string | null {
+    if (!hash) return null
+    if (!this.hashed) {
+      this.hashed = new Map()
+      for (const m of this.xml.matchAll(/\bBinaryHash="([^"]+)"\s*>/g)) if (!this.hashed.has(m[1])) this.hashed.set(m[1], m.index! + m[0].length)
+    }
+    const at = this.hashed.get(hash)
+    if (at === undefined) return null
+    let start = at
+    while (/\s/.test(this.xml[start] ?? '')) start++
+    if (!this.xml.startsWith(prefix, start)) return null
+    const end = this.xml.indexOf('<', start)
+    return end < 0 ? null : this.xml.slice(start, end)
   }
 }
 
